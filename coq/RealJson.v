@@ -1690,9 +1690,19 @@ Fixpoint real_expr_of_json (self : option var) (siblings : list var) (types : li
           | None => None
           end
       | Some "expr:global" =>
-          None (* a bare intrinsic reference with no arguments is not
-                  a recognized real_expr shape on its own -- see this
-                  file's header on eta-reduced definitions *)
+          (* a bare reference with no arguments: a module declaration
+             used as a *value* (an [Instance] passed as a dictionary,
+             an aliased function) when it names a known sibling of the
+             linked module ([RGlobalRef]); a bare *intrinsic* reference
+             is still not a recognized shape on its own -- see this
+             file's header on eta-reduced definitions *)
+          match jname fs with
+          | Some g =>
+              if List.existsb (fun s => if string_dec g s then true else false) siblings
+              then Some (RGlobalRef g)
+              else None
+          | None => None
+          end
       | Some "expr:constructor" =>
           match z_of_json fuel' j with
           | Some z => Some (RZLit z)
@@ -1786,7 +1796,28 @@ Fixpoint real_expr_of_json (self : option var) (siblings : list var) (types : li
                       else real_call_or_app self siblings types fuel' fname args
                   | None => real_call_or_app self siblings types fuel' fname args
                   end
-              | _, _ => None
+              | _, _ =>
+                  (* the function position is not a named global: a
+                     dictionary parameter ([expr:rel]) or a projection
+                     out of one ([expr:case]) applied to arguments --
+                     [RAppE], any arity *)
+                  match real_expr_of_json self siblings types fuel' (JObject ffs) with
+                  | Some f' =>
+                      match (fix parse_args (js : list jvalue) : option (list real_expr) :=
+                               match js with
+                               | [] => Some []
+                               | j0 :: rest =>
+                                   match real_expr_of_json self siblings types fuel' j0, parse_args rest with
+                                   | Some e', Some es' => Some (e' :: es')
+                                   | _, _ => None
+                                   end
+                               end) args
+                      with
+                      | Some args' => Some (RAppE f' args')
+                      | None => None
+                      end
+                  | None => None
+                  end
               end
           | _, _ => None
           end
@@ -2290,6 +2321,258 @@ Definition real_fix_group_decl_of_module_json (s target : string) : option real_
       match find_fixgroup_by_member_name decls target with
       | Some declj => decl_fixgroup_of_json (module_decl_types decls) (S (String.length s)) declj
       | None => None
+      end
+  | None => None
+  end.
+
+(* ------------------------------------------------------------------ *)
+(** * Linking a whole module: [real_module_decl_of_module_json]
+
+    See [RealIR.v]'s [real_module_decl] for what this is and the two
+    probes behind it. Members are collected from every [decl:term]
+    (with at least one [argnames] entry) and every [fixgroup:item] of
+    the module, *except* declarations whose name resolves to one of
+    this project's intrinsics (those stay intrinsic calls, exactly as
+    before -- the module's own copies of [add]/[mul]/... extracted from
+    the stdlib are never linked as members). A zero-argument
+    [decl:term] whose body is a bare [expr:global] is an *alias*
+    (Coq's extraction eta-reduces [Definition f x := g x] to just [g],
+    and a single-method [Instance] is literally its method): it is
+    linked as a member of its target's arity that forwards to it --
+    to another member by an [RCallN], to an intrinsic by an [RApp1]/
+    [RApp2] with the arity read off the intrinsic's own declared type.
+    Then the target's dependency closure (every [expr:global] name
+    reachable through member bodies, an over-approximation that is
+    harmless since non-members are simply not in the module's member
+    list) is linked, in declaration order; every member of that
+    closure must parse, or the whole thing is [None]. Zero-argument
+    constants are not members (a reference to one fails honestly, as
+    an [RGlobalRef] of a non-member). *)
+
+Inductive module_member_raw : Type :=
+  | MMFun (name : string) (argnames : list string) (bodyj : jvalue)
+  | MMAlias (name : string) (target : string).
+
+Definition raw_name (m : module_member_raw) : string :=
+  match m with MMFun n _ _ => n | MMAlias n _ => n end.
+
+Definition intrinsic_base_names : list string :=
+  ["add"; "sub"; "mul"; "ltb"; "leb"; "eqb"; "andb"; "orb"; "negb";
+   "ropp"; "rabs"; "sqrt"; "rplus"; "rmult"; "rminus"; "rdiv"; "rinv";
+   "rmax"; "rmin"; "exp"; "ln"; "rpower"; "fst"; "snd"; "iZR"; "q2R"].
+
+Definition in_names (n : string) (ns : list string) : bool :=
+  List.existsb (fun s => if string_dec n s then true else false) ns.
+
+Definition is_intrinsic_name (types : list (string * jvalue)) (n : string) : bool :=
+  orb (in_names (resolve_intrinsic_name types n) intrinsic_base_names)
+      (in_names (strip_trailing_digits n) intrinsic_base_names).
+
+(** A [value] node of a declaration or fixgroup item, as one raw member. *)
+Definition raw_member_of_value (types : list (string * jvalue)) (n : string) (vj : jvalue) : option module_member_raw :=
+  if is_intrinsic_name types n then None else
+  match vj with
+  | JObject vfs =>
+      match jwhat vfs with
+      | Some "expr:lambda" =>
+          match jfield vfs "argnames", jfield vfs "body" with
+          | Some (JArray argnames), Some bodyj =>
+              match jstrings_of_json argnames with
+              | Some (a :: ans) => Some (MMFun n (a :: ans) bodyj)
+              | Some [] =>
+                  match bodyj with
+                  | JObject bfs =>
+                      match jwhat bfs, jname bfs with
+                      | Some "expr:global", Some g => Some (MMAlias n g)
+                      | _, _ => None
+                      end
+                  | _ => None
+                  end
+              | None => None
+              end
+          | _, _ => None
+          end
+      | Some "expr:global" =>
+          match jname vfs with
+          | Some g => Some (MMAlias n g)
+          | None => None
+          end
+      | _ => None
+      end
+  | _ => None
+  end.
+
+Definition raw_members_of_decls (types : list (string * jvalue)) (decls : list jvalue) : list module_member_raw :=
+  (fix go (ds : list jvalue) : list module_member_raw :=
+     match ds with
+     | [] => []
+     | JObject fs :: rest =>
+         match jwhat fs with
+         | Some "decl:term" =>
+             match jname fs, jfield fs "value" with
+             | Some n, Some vj =>
+                 match raw_member_of_value types n vj with
+                 | Some m => m :: go rest
+                 | None => go rest
+                 end
+             | _, _ => go rest
+             end
+         | Some "decl:fixgroup" =>
+             match jfield fs "fixlist" with
+             | Some (JArray items) =>
+                 ((fix go_items (its : list jvalue) : list module_member_raw :=
+                     match its with
+                     | [] => []
+                     | JObject ifs :: rest' =>
+                         match jname ifs, jfield ifs "value" with
+                         | Some n, Some vj =>
+                             match raw_member_of_value types n vj with
+                             | Some m => m :: go_items rest'
+                             | None => go_items rest'
+                             end
+                         | _, _ => go_items rest'
+                         end
+                     | _ :: rest' => go_items rest'
+                     end) items ++ go rest)%list
+             | _ => go rest
+             end
+         | _ => go rest
+         end
+     | _ :: rest => go rest
+     end) decls.
+
+Definition find_raw (raws : list module_member_raw) (n : string) : option module_member_raw :=
+  List.find (fun m => if string_dec (raw_name m) n then true else false) raws.
+
+Fixpoint resolve_alias (fuel : nat) (raws : list module_member_raw) (g : string) : string :=
+  match fuel with
+  | O => g
+  | S f =>
+      match find_raw raws g with
+      | Some (MMAlias _ g') => resolve_alias f raws g'
+      | _ => g
+      end
+  end.
+
+(** Arity of a declared type: the length of its top-level
+    [type:arrow] chain. *)
+Fixpoint jtype_arity (fuel : nat) (t : jvalue) : nat :=
+  match fuel with
+  | O => O
+  | S f =>
+      match t with
+      | JObject fs =>
+          match jwhat fs, jfield fs "right" with
+          | Some "type:arrow", Some r => S (jtype_arity f r)
+          | _, _ => O
+          end
+      | _ => O
+      end
+  end.
+
+(** Every [expr:global] name anywhere inside a JSON subtree -- the
+    dependency edges of a member body, over-approximated. *)
+Fixpoint jglobals (fuel : nat) (j : jvalue) : list string :=
+  match fuel with
+  | O => []
+  | S f =>
+      match j with
+      | JObject fs =>
+          ((match jwhat fs, jname fs with
+            | Some "expr:global", Some n => [n]
+            | _, _ => []
+            end)
+           ++ List.concat (List.map (fun kv => jglobals f (snd kv)) fs))%list
+      | JArray vs => List.concat (List.map (jglobals f) vs)
+      | _ => []
+      end
+  end.
+
+Definition raw_deps (fuel : nat) (m : module_member_raw) : list string :=
+  match m with
+  | MMFun _ _ bodyj => jglobals fuel bodyj
+  | MMAlias _ g => [g]
+  end.
+
+(** The target's transitive closure over [raw_deps], restricted to
+    member names; iterated at most once per member. *)
+Definition member_closure (fuel : nat) (raws : list module_member_raw) (target : string) : list string :=
+  (fix iter (k : nat) (acc : list string) : list string :=
+     match k with
+     | O => acc
+     | S k' =>
+         let fresh :=
+           (fix dedup (ns : list string) (seen : list string) : list string :=
+              match ns with
+              | [] => []
+              | n :: rest =>
+                  if orb (in_names n seen) (negb (match find_raw raws n with Some _ => true | None => false end))
+                  then dedup rest seen
+                  else n :: dedup rest (n :: seen)
+              end)
+             (List.concat (List.map (fun n => match find_raw raws n with
+                                              | Some m => raw_deps fuel m
+                                              | None => []
+                                              end) acc))
+             acc
+         in
+         match fresh with
+         | [] => acc
+         | _ => iter k' (acc ++ fresh)%list
+         end
+     end) (List.length raws) [target].
+
+Definition parse_member (types : list (string * jvalue)) (names : list var) (fuel : nat)
+    (raws : list module_member_raw) (m : module_member_raw) : option (var * list var * real_expr) :=
+  match m with
+  | MMFun n ans bodyj =>
+      match real_expr_of_json None names types fuel bodyj with
+      | Some b => Some (n, ans, b)
+      | None => None
+      end
+  | MMAlias n g =>
+      let g' := resolve_alias (List.length raws) raws g in
+      match find_raw raws g' with
+      | Some (MMFun _ ans _) => Some (n, ans, RCallN g' (List.map (fun a => RRel a) ans))
+      | _ =>
+          match lookup_decl_type types g' with
+          | Some t =>
+              match jtype_arity fuel t with
+              | 1 => Some (n, ["a"], RApp1 (resolve_intrinsic_name types g') (RRel "a"))
+              | 2 => Some (n, ["a"; "b"], RApp2 (resolve_intrinsic_name types g') (RRel "a") (RRel "b"))
+              | _ => None
+              end
+          | None => None
+          end
+      end
+  end.
+
+Definition real_module_decl_of_module_json (s target : string) : option real_module_decl :=
+  match module_declarations s with
+  | Some decls =>
+      let types := module_decl_types decls in
+      let fuel := S (String.length s) in
+      let raws := raw_members_of_decls types decls in
+      match find_raw raws target with
+      | None => None
+      | Some _ =>
+          let closure := member_closure fuel raws target in
+          let members := List.filter (fun m => in_names (raw_name m) closure) raws in
+          let names := List.map raw_name members in
+          match
+            (fix go (ms : list module_member_raw) : option (list (var * list var * real_expr)) :=
+               match ms with
+               | [] => Some []
+               | m :: rest =>
+                   match parse_member types names fuel raws m, go rest with
+                   | Some x, Some xs => Some (x :: xs)
+                   | _, _ => None
+                   end
+               end) members
+          with
+          | Some fns => Some (mk_real_module_decl fns)
+          | None => None
+          end
       end
   | None => None
   end.

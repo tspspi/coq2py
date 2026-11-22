@@ -440,7 +440,27 @@ Inductive real_expr : Type :=
   | RSome (e : real_expr)
   | ROptionMatch (scrutinee nonecase : real_expr) (x : var) (somecase : real_expr)
   | RRecordN (es : list real_expr)
-  | RProjN (nskip : nat) (last : bool) (scrutinee : real_expr).
+  | RProjN (nskip : nat) (last : bool) (scrutinee : real_expr)
+  | RGlobalRef (name : var)
+  | RAppE (f : real_expr) (args : list real_expr).
+
+(** [RGlobalRef name]/[RAppE f args]: the two shapes typeclass-style
+    dictionary passing needs once a whole module is linked as one
+    group ([real_module_decl] below) -- a module declaration used as a
+    *value* (an instance passed as an argument: a bare [expr:global]
+    in argument position, confirmed by probe against a real [Class]/
+    [Instance] pair, see docs/roadmap.md's phase 2 entry), and an
+    application whose function position is an arbitrary expression
+    rather than a named global (a dictionary parameter, or a
+    projection out of one, applied to further arguments). Both are
+    *call*-category constructs in exactly [RCall]/[RCallN]'s sense:
+    [real_eval] gives them [None] and [real_to_expr] (the context-free
+    translation) gives them [None], so [real_to_expr_preserves_
+    semantics] is untouched; only [real_to_expr_ctx] translates them,
+    into the [EVar]/[EApp] shapes [eval]'s own closure-group machinery
+    already handles, and their meaning is checked the way every other
+    call shape here already is -- per concrete instance, by running
+    [eval] (examples/NaturalCoq.v). *)
 
 (** [value_skip_snd n v]: peel [n] [VPair]/[ESnd]-style layers off a
     right-nested pair value, used by [RProjN]'s [real_eval] case below
@@ -651,6 +671,8 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
           end
       | None => None
       end
+  | RGlobalRef _ => None
+  | RAppE _ _ => None
   end.
 
 (** The translator: recognize each intrinsic by the exact unqualified
@@ -785,6 +807,8 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
       | Some e => Some (if last then expr_skip_snd nskip e else EFst (expr_skip_snd nskip e))
       | None => None
       end
+  | RGlobalRef _ => None
+  | RAppE _ _ => None
   end.
 
 (** [real_expr] has no closures/recursion at all (that is exactly what
@@ -844,6 +868,14 @@ Fixpoint real_expr_depth (re : real_expr) : nat :=
          end) es
   | RProjN nskip last scrutinee =>
       (nskip + (if last then 0 else 1)) + real_expr_depth scrutinee
+  | RGlobalRef _ => 1
+  | RAppE f args =>
+      S (Nat.max (real_expr_depth f)
+           ((fix list_max_depth (es : list real_expr) : nat :=
+               match es with
+               | [] => O
+               | e :: rest => Nat.max (real_expr_depth e) (list_max_depth rest)
+               end) args))
   end.
 
 (** A *named* copy of [real_expr_depth]'s own anonymous [RRecordN]
@@ -1308,6 +1340,11 @@ Proof.
       simpl. rewrite (eval_expr_skip_snd nskip fuel'' rho es Hskip), IH1.
       destruct (real_eval rho re) as [v|]; [| reflexivity].
       destruct (value_skip_snd nskip v) as [v'|]; [destruct v' | ]; reflexivity.
+  - (* RGlobalRef: [real_to_expr] gives it [None] unconditionally, like
+       [RCall]; [Htrans] is vacuous. *)
+    discriminate Htrans.
+  - (* RAppE: same. *)
+    discriminate Htrans.
 Qed.
 
 (** [real_to_expr_ctx]: [real_to_expr] again, case for case, but
@@ -1474,6 +1511,70 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
       | Some e => Some (if last then expr_skip_snd nskip e else EFst (expr_skip_snd nskip e))
       | None => None
       end
+  | RGlobalRef name =>
+      if List.existsb (fun s => if string_dec name s then true else false) siblings
+      then Some (EVar name)
+      else None
+  | RAppE f args =>
+      match real_to_expr_ctx self siblings f with
+      | Some f' =>
+          (fix curry_args (es : list real_expr) (acc : expr) : option expr :=
+             match es with
+             | [] => Some acc
+             | e :: rest =>
+                 match real_to_expr_ctx self siblings e with
+                 | Some e' => curry_args rest (EApp acc e')
+                 | None => None
+                 end
+             end) args f'
+      | None => None
+      end
+  end.
+
+(** [real_module_decl]: a whole real module's worth of declarations,
+    *linked* -- the target declaration plus every declaration it
+    (transitively) calls, each with its own full parameter list, as
+    one N-way group. This is what a real [Module ... End] or a real
+    [Class]/[Instance] pair turns out to need, and all it needs:
+    probed directly (docs/roadmap.md, phase 2), [coqc]'s JSON
+    extraction *flattens* modules entirely (a [Module Geom]'s [double]
+    becomes a top-level [double0], and [Geom.quad y] a plain
+    [expr:global "quad"] call), and compiles typeclasses to plain
+    dictionary passing (an [Instance] is an ordinary top-level value,
+    a method a projection applied to the dictionary argument). So the
+    one genuinely missing piece was never module syntax: it was a
+    declaration calling *another top-level declaration* of the same
+    module, which [real_fix_group_decl] only allowed among the members
+    of one [decl:fixgroup]. Here the group is the dependency closure
+    instead, and a member may take any number of parameters, curried
+    exactly as [real_fix_decl_multi_to_expr] curries them -- so the
+    translation target is still [ERecGroup], already proven in Lang.v,
+    and the usual per-instance [eval] checks apply (examples/
+    NaturalCoq.v). *)
+Record real_module_decl : Type := mk_real_module_decl {
+  rmd_fns : list (var * list var * real_expr)
+}.
+
+Definition real_module_decl_to_expr (rmd : real_module_decl) : option expr :=
+  let names := List.map (fun x => fst (fst x)) rmd.(rmd_fns) in
+  match
+    (fix go (fns : list (var * list var * real_expr)) : option (list (var * var * expr)) :=
+       match fns with
+       | [] => Some []
+       | (f, ps, b) :: rest =>
+           match ps with
+           | [] => None
+           | p1 :: rest_params =>
+               match real_to_expr_ctx None names b, go rest with
+               | Some b', Some rest' =>
+                   Some ((f, p1, fold_right (fun p acc => ELam p acc) b' rest_params) :: rest')
+               | _, _ => None
+               end
+           end
+       end) rmd.(rmd_fns)
+  with
+  | Some fns' => Some (ERecGroup fns')
+  | None => None
   end.
 
 (** [real_fix_decl]: [real_decl]'s cousin for a single self-recursive

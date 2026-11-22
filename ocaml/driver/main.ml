@@ -115,10 +115,30 @@ let try_real_fix_group_decl (module_json : string) (target : string) :
        | None -> None)
   | None -> None
 
+(* The linked-module shape (RealIR.v's [real_module_decl]): the target
+   plus every declaration it transitively calls, as one group; a member
+   may take any number of parameters. Tried last, so every declaration
+   the four shapes above already recognized keeps producing exactly the
+   output it always did. *)
+let try_real_module_decl (module_json : string) (target : string) :
+    (string list * Coq2py_core.expr) option =
+  match Coq2py_core.real_module_decl_of_module_json module_json target with
+  | Some rmd ->
+      (match Coq2py_core.real_module_decl_to_expr rmd with
+       | Some group_e ->
+           let members = Coq2py_core.rmd_fns rmd in
+           (match List.find_opt (fun ((n, _), _) -> n = target) members with
+            | Some ((_, params), _) ->
+                let projected = Coq2py_core.EFieldN (target, group_e) in
+                Some (params, apply_params projected params)
+            | None -> None)
+       | None -> None)
+  | None -> None
+
 let run_real (target : string) (module_json : string) : unit =
   let attempts =
     [ try_real_decl; try_real_fix_decl; try_real_fix_decl_multi;
-      try_real_fix_group_decl ]
+      try_real_fix_group_decl; try_real_module_decl ]
   in
   match
     List.fold_left

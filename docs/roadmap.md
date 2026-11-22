@@ -319,6 +319,91 @@ existing convention):
    incremental, confirm-directly-against-a-fresh-probe methodology every
    prior `RealIR.v` feature (`RCase`, `RRecordN`, `RCallN`, the Coquelicot
    fragment) already used.
+
+   **First slice landed: three fresh probes, one linker.** Three
+   genuine, human-written probes were run through `coqc` 8.18.0's
+   `Extraction Language JSON` (a `Module Geom ... End Geom` with an
+   inner `double`/`quad` and an outside caller `Geom.quad`; a
+   single-method `Class Scale`/`Instance scaleZ` pair used through a
+   generic `twice`; a `CoInductive stream`/`CoFixpoint from` pair read
+   by a `third`), and what they emit settles all three items:
+   - *Modules are flat.* The `Module` vanishes entirely: `Geom.double`
+     becomes a top-level `double0` (the same digit-suffix
+     disambiguation `resolve_intrinsic_name` already handles, here
+     against the stdlib's own `double`), and `Geom.quad y` is a plain
+     `expr:global "quad"` call. There is no module syntax to recognize.
+   - *Typeclasses are dictionary passing.* `Class Scale` is a
+     `decl:ind` with one constructor; the single-method `Instance
+     scaleZ` is literally its method (`expr:global "mul0"`, a bare
+     global as a value); the method `scale0` is the identity projection
+     applied to *three* arguments (`scale0 h 2 x`, over-application);
+     `twice_z x = twice scaleZ x` passes the instance as a value.
+   - *Coinductives are erased.* `CoInductive stream` is an ordinary
+     `decl:ind`, `CoFixpoint from` an ordinary `decl:fixgroup` whose
+     body `SCons n (from (n+1))` calls itself unguarded with no laziness
+     marker anywhere (OCaml extraction would insert `lazy`; the JSON
+     backend does not). From the JSON alone the inductive/coinductive
+     distinction is unrecoverable.
+
+   So the one genuinely missing piece behind the first two was never
+   module syntax: it was **a declaration calling another top-level
+   declaration of the same module** (`quad` → `double0`), which the
+   recognizer only allowed among the members of one `decl:fixgroup`.
+   Landed as `RealIR.real_module_decl` + `RealJson.real_module_decl_of_
+   module_json`: the target plus its transitive callees (dependency
+   closure over every `expr:global` name reachable through member
+   bodies, restricted to members, in declaration order) linked as one
+   `ERecGroup` — the already-proven Lang.v target `real_fix_group_decl`
+   uses — with members of any arity curried exactly as
+   `real_fix_decl_multi_to_expr` curries. Declarations whose names
+   resolve to intrinsics are never members (the module's own extracted
+   stdlib copies of `add`/`mul`/... stay intrinsic calls). An
+   eta-reduced zero-argument declaration whose body is a bare global
+   (`use_quad := quad`, and the single-method instance `scaleZ :=
+   mul0`) is linked as an *alias*: a forwarding member of its target's
+   arity, to another member by `RCallN`, to an intrinsic by
+   `RApp1`/`RApp2` with the arity read off the intrinsic's declared
+   type — which also retires this file's old "eta-reduced definitions
+   are not recognized" limitation for the linked path. Two new
+   `real_expr` shapes carry dictionary passing: `RGlobalRef name` (a
+   member used as a value) and `RAppE f args` (an application whose
+   function position is any expression — a dictionary parameter or a
+   projection out of one), both `None` under `real_eval`/`real_to_expr`
+   exactly like `RCall`/`RCallN`, translated only by `real_to_expr_ctx`
+   into `EVar`/curried `EApp`, so `real_to_expr_preserves_semantics` is
+   untouched (two `discriminate` bullets; `Print Assumptions` on it,
+   `real_decl_to_expr_preserves_semantics`, and
+   `jvalue_parse_print_roundtrip` unchanged). The CLI tries this shape
+   *last*, so every declaration the four earlier shapes recognized
+   produces byte-identical output. Confirmed on the probes through the
+   real binary: `quad`, `use_quad`, `twice`, `twice_z` all extract and
+   run under `python3` (`quad(3) = 12`, `use_quad(3) = 12`, `twice_z(5)
+   = 10`, `twice` applied to a curried multiply and `7` gives `14`,
+   i.e. the dictionary argument really is first-class).
+
+   *Coinductives, the judgement*: `third` now extracts too (its
+   callees `shd`/`stl`/`from` link fine), and the result is exactly
+   the honest failure the JSON predicts — `from`'s unguarded self-call
+   cannot terminate under Python's strict evaluation, and `eval`'s own
+   fuel runs out the same way. Faithful support would need an
+   out-of-band list of which inductives are coinductive (the JSON has
+   erased it) plus a thunking transformation (constructor arguments of
+   those types as `ELam "_"` closures, forced on match) in both
+   `RealIR.v` and the printer. No current target needs corecursion, so
+   this is recorded as out of scope for a strict target rather than
+   attempted. (The same probe also exercises a pre-existing, separately
+   documented printer limitation: group member names are kept verbatim
+   as Python walrus targets, and `from` is a Python keyword — a
+   `SyntaxError`, not a silent miscompile; the standalone, non-linked
+   path already renames a *def* named `from` to `from_`.)
+
+   Still open in this phase: multi-method classes (a projection out of
+   an N-field dictionary applied to arguments — `RAppE` of an `RProjN`
+   — is representable now but has not been probed), zero-argument
+   constants as members, and an in-Coq instance check for the linked
+   path in `examples/NaturalCoq.v` (the existing four instances there
+   are checked the same CLI-level way, so this is parity, not a gap in
+   the proof story).
 3. **The general compositional `R`-vs-float correspondence theorem**:
    Flocq-scale relative-error propagation through nested arithmetic.
    Attempt only once phases 1-2 are stable; this file currently scopes it
