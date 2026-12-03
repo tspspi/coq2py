@@ -1900,3 +1900,128 @@ Example cycle3_group_parsed_from_c :
   real_fix_group_decl_of_module_json cycle3_module_json "cycle_c"
     = Some cycle3_decl.
 Proof. vm_compute. reflexivity. Qed.
+
+(* ----------------------------------------------------------------- *)
+(** * A thirteenth example: a real two-method typeclass, linked
+
+    Every example above is one declaration (or one mutually-recursive
+    [decl:fixgroup]). This one is a whole *module* -- a real, ordinary
+    [Class] with two methods, a real [Instance], and a generic
+    function used through it -- recognized via [RealIR.v]'s
+    [real_module_decl], the dependency-closure linker.
+
+    What [coqc]/[Extraction Language JSON] actually does with a
+    typeclass, confirmed by a fresh probe (docs/roadmap.md's phase 2
+    entry): there is no typeclass left. The [Class] becomes a plain
+    single-constructor [decl:ind], the [Instance] becomes an ordinary
+    zero-argument [decl:term] whose body is that constructor applied
+    to the two method implementations, and a method *call* becomes a
+    single-case [expr:case] that destructures the dictionary and then
+    applies the field it bound:
+
+    [[
+    { "what": "decl:term", "name": "and_xor",
+      "value": { "what": "expr:lambda", "argnames": [],
+        "body": { "what": "expr:constructor", "name": "Build_BoolOps",
+          "args": [ {"what":"expr:global","name":"both"},
+                    {"what":"expr:global","name":"differ"} ] } } }
+
+    { "what": "decl:term", "name": "mix",
+      "value": { "what": "expr:lambda", "argnames": ["h","x","y"],
+        "body": { "what": "expr:case", "expr": {"what":"expr:rel","name":"h"},
+          "cases": [ { "pat": { "name": "Build_BoolOps",
+                                "argnames": ["bop1","_"] },
+                       "body": { "what": "expr:apply",
+                                 "func": {"what":"expr:rel","name":"bop1"},
+                                 "args": [ <the same shape again, binding
+                                            "bop2" at position 1>,
+                                           {"what":"expr:rel","name":"y"} ] } } ] } } }
+    ]]
+
+    Three things in that tree are what this example exists to exercise.
+    The dictionary is an ordinary [RRecordN] whose fields are bare
+    [expr:global]s -- [RGlobalRef]. Applying a bound field is an
+    application whose function position is not a global -- [RAppE].
+    And binding a field in order to *use* it (rather than return it
+    bare, which is all [RProjN] covers) is a destructuring let --
+    [RProjLet], which unlike the other two is an ordinary value-level
+    shape with a real [real_eval] case and a real bullet in
+    [real_to_expr_preserves_semantics], not a [None]. *)
+
+Definition both (a b : bool) : bool := andb a b.
+Definition differ (a b : bool) : bool := xorb a b.
+
+Class BoolOps := { bop1 : bool -> bool -> bool; bop2 : bool -> bool -> bool }.
+#[local] Instance and_xor : BoolOps := { bop1 := both; bop2 := differ }.
+
+Definition mix `{BoolOps} (x y : bool) : bool := bop1 (bop2 x y) y.
+Definition mix_b (x y : bool) : bool := mix x y.
+
+(** The linked module, written out by hand to match the captured JSON
+    above -- five members, in the module's own declaration order. Two
+    of them are there only because [mix_b] reaches them: [xorb], which
+    Coq's own [Bool] library supplies and the extraction pulls in
+    whole, and [differ], which Coq eta-reduced to a bare reference to
+    [xorb] and the linker therefore re-expanded into a forwarding
+    member carrying [xorb]'s own parameter names. *)
+Definition mix_b_module_decl : real_module_decl :=
+  mk_real_module_decl
+    [("xorb", ["b1"; "b2"],
+      RIfBool (RRel "b1")
+        (RIfBool (RRel "b2") (RBoolLit false) (RBoolLit true))
+        (RRel "b2"));
+     ("both", ["a"; "b"], RIfBool (RRel "a") (RRel "b") (RBoolLit false));
+     ("differ", ["b1"; "b2"], RCallN "xorb" [RRel "b1"; RRel "b2"]);
+     ("mix", ["h"; "x"; "y"],
+      RProjLet 0 false "bop1" (RRel "h")
+        (RAppE (RRel "bop1")
+           [RProjLet 1 true "bop2" (RRel "h")
+              (RAppE (RRel "bop2") [RRel "x"; RRel "y"]);
+            RRel "y"]));
+     ("mix_b", ["x"; "y"],
+      RCallN "mix"
+        [RRecordN [RGlobalRef "both"; RGlobalRef "differ"];
+         RRel "x"; RRel "y"])].
+
+(** Translating into the existing, already-proven [expr] subset:
+    [real_module_decl_to_expr] lands on [Lang.v]'s [ERecGroup], the
+    same target an N-way [Fixpoint] group already uses -- a member of
+    more than one parameter is curried through plain [ELam]s. *)
+Definition mix_b_expr : expr :=
+  match real_module_decl_to_expr mix_b_module_decl with
+  | Some e => e
+  | None => EConst 0 (* unreachable: the decl above is in the recognized fragment *)
+  end.
+
+Example mix_b_module_decl_translates :
+  real_module_decl_to_expr mix_b_module_decl = Some mix_b_expr.
+Proof. reflexivity. Qed.
+
+Theorem mix_b_idents_valid :
+  expr_idents_valid is_valid_ident mix_b_expr = true.
+Proof. reflexivity. Qed.
+
+(** The check that matters: the translated group, entered at [mix_b]
+    with [EFieldN] the same way every other group member already is,
+    agrees with the real Gallina [mix_b] on *every* input -- all four,
+    stated as a [forall] and discharged by computation, not by
+    spot-checking one case. [mix_b x y] is [(x xor y) && y], i.e.
+    [negb x && y]: true only at [(false, true)]. *)
+Example mix_b_expr_matches_real_definition :
+  forall x y : bool,
+    eval 40 [] (EApp (EApp (EFieldN "mix_b" mix_b_expr) (EBool x)) (EBool y))
+      = Some (VBool (mix_b x y)).
+Proof. intros x y. destruct x; destruct y; reflexivity. Qed.
+
+Compute py_function "mix_b" ["x"; "y"]
+  (translate (EApp (EApp (EFieldN "mix_b" mix_b_expr) (EVar "x")) (EVar "y"))).
+
+(** And the same module again, parsed from the literal bytes [coqc]
+    emitted rather than hand-built -- the same standard every other
+    example in this file is held to. *)
+Definition mix_b_module_json : string :=
+  "{""what"": ""module"", ""name"": ""Main"", ""need_magic"": false, ""need_dummy"": false, ""used_modules"": [], ""declarations"": [{""what"": ""decl:ind"", ""name"": ""bool"", ""argnames"": [], ""constructors"": [{""name"": ""True"", ""argtypes"": []}, {""name"": ""False"", ""argtypes"": []}]}, {""what"": ""decl:term"", ""name"": ""xorb"", ""type"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}, ""value"": {""what"": ""expr:lambda"", ""argnames"": [""b1"", ""b2""], ""body"": {""what"": ""expr:case"", ""expr"": {""what"": ""expr:rel"", ""name"": ""b1""}, ""cases"": [{""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""True"", ""argnames"": []}, ""body"": {""what"": ""expr:case"", ""expr"": {""what"": ""expr:rel"", ""name"": ""b2""}, ""cases"": [{""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""True"", ""argnames"": []}, ""body"": {""what"": ""expr:constructor"", ""name"": ""False"", ""args"": []}}, {""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""False"", ""argnames"": []}, ""body"": {""what"": ""expr:constructor"", ""name"": ""True"", ""args"": []}}]}}, {""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""False"", ""argnames"": []}, ""body"": {""what"": ""expr:rel"", ""name"": ""b2""}}]}}}, {""what"": ""decl:term"", ""name"": ""both"", ""type"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}, ""value"": {""what"": ""expr:lambda"", ""argnames"": [""a"", ""b""], ""body"": {""what"": ""expr:case"", ""expr"": {""what"": ""expr:rel"", ""name"": ""a""}, ""cases"": [{""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""True"", ""argnames"": []}, ""body"": {""what"": ""expr:rel"", ""name"": ""b""}}, {""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""False"", ""argnames"": []}, ""body"": {""what"": ""expr:constructor"", ""name"": ""False"", ""args"": []}}]}}}, {""what"": ""decl:term"", ""name"": ""differ"", ""type"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}, ""value"": {""what"": ""expr:lambda"", ""argnames"": [], ""body"": {""what"": ""expr:global"", ""name"": ""xorb""}}}, {""what"": ""decl:ind"", ""name"": ""boolOps"", ""argnames"": [], ""constructors"": [{""name"": ""Build_BoolOps"", ""argtypes"": [{""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}, {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}]}]}, {""what"": ""decl:term"", ""name"": ""and_xor"", ""type"": {""what"": ""type:glob"", ""name"": ""boolOps"", ""args"": []}, ""value"": {""what"": ""expr:lambda"", ""argnames"": [], ""body"": {""what"": ""expr:constructor"", ""name"": ""Build_BoolOps"", ""args"": [{""what"": ""expr:global"", ""name"": ""both""}, {""what"": ""expr:global"", ""name"": ""differ""}]}}}, {""what"": ""decl:term"", ""name"": ""mix"", ""type"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""boolOps"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}}, ""value"": {""what"": ""expr:lambda"", ""argnames"": [""h"", ""x"", ""y""], ""body"": {""what"": ""expr:case"", ""expr"": {""what"": ""expr:rel"", ""name"": ""h""}, ""cases"": [{""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""Build_BoolOps"", ""argnames"": [""bop1"", ""_""]}, ""body"": {""what"": ""expr:apply"", ""func"": {""what"": ""expr:rel"", ""name"": ""bop1""}, ""args"": [{""what"": ""expr:case"", ""expr"": {""what"": ""expr:rel"", ""name"": ""h""}, ""cases"": [{""what"": ""case"", ""pat"": {""what"": ""pat:constructor"", ""name"": ""Build_BoolOps"", ""argnames"": [""_"", ""bop2""]}, ""body"": {""what"": ""expr:apply"", ""func"": {""what"": ""expr:rel"", ""name"": ""bop2""}, ""args"": [{""what"": ""expr:rel"", ""name"": ""x""}, {""what"": ""expr:rel"", ""name"": ""y""}]}}]}, {""what"": ""expr:rel"", ""name"": ""y""}]}}]}}}, {""what"": ""decl:term"", ""name"": ""mix_b"", ""type"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:arrow"", ""left"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}, ""right"": {""what"": ""type:glob"", ""name"": ""bool"", ""args"": []}}}, ""value"": {""what"": ""expr:lambda"", ""argnames"": [""x"", ""y""], ""body"": {""what"": ""expr:apply"", ""func"": {""what"": ""expr:global"", ""name"": ""mix""}, ""args"": [{""what"": ""expr:global"", ""name"": ""and_xor""}, {""what"": ""expr:rel"", ""name"": ""x""}, {""what"": ""expr:rel"", ""name"": ""y""}]}}}]}".
+
+Example mix_b_module_parsed_matches_hand_built :
+  real_module_decl_of_module_json mix_b_module_json "mix_b" = Some mix_b_module_decl.
+Proof. vm_compute. reflexivity. Qed.

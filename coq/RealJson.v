@@ -1689,6 +1689,25 @@ Fixpoint real_expr_of_json (self : option var) (siblings : list var) (types : li
           | Some x => Some (RRel x)
           | None => None
           end
+      | Some "expr:lambda" =>
+          (* an anonymous function inside a body -- see [RLam]
+             (RealIR.v). [argnames] is a flat, multi-parameter list
+             (this file's header), nested here into one [RLam] per
+             parameter, innermost last. *)
+          match jfield fs "argnames", jfield fs "body" with
+          | Some (JArray argnames), Some bodyj =>
+              (fix mk (js : list jvalue) : option real_expr :=
+                 match js with
+                 | [] => real_expr_of_json self siblings types fuel' bodyj
+                 | JString p :: rest =>
+                     match mk rest with
+                     | Some b => Some (RLam p b)
+                     | None => None
+                     end
+                 | _ => None
+                 end) argnames
+          | _, _ => None
+          end
       | Some "expr:global" =>
           (* a bare reference with no arguments: a module declaration
              used as a *value* (an [Instance] passed as a dictionary,
@@ -1925,6 +1944,7 @@ with real_case_of_json (self : option var) (siblings : list var) (types : list (
   | S fuel' =>
   match cases with
   | [c1] =>
+      match
       match c1 with
       | JObject c1fs =>
           match jfield c1fs "pat", jfield c1fs "body" with
@@ -1959,6 +1979,35 @@ with real_case_of_json (self : option var) (siblings : list var) (types : list (
           | _, _ => None
           end
       | _ => None
+      end
+      with
+      | Some r => Some r
+      | None =>
+          (** Every shape above returns the bound field *bare*. If the
+              body instead *uses* it, the same single-case match is a
+              destructuring [let] -- [RProjLet] (RealIR.v). Tried only
+              after all of them fail, so nothing already recognized
+              changes shape. *)
+          match c1 with
+          | JObject c1fs =>
+              match jfield c1fs "pat", jfield c1fs "body" with
+              | Some (JObject patfs), Some bodyj =>
+                  match jfield patfs "argnames" with
+                  | Some (JArray args) =>
+                      match find_record_field_name 0 args with
+                      | Some (x, nskip, last) =>
+                          match real_expr_of_json self siblings types fuel' bodyj with
+                          | Some b => Some (RProjLet nskip last x scrutinee b)
+                          | None => None
+                          end
+                      | None => None
+                      end
+                  | _ => None
+                  end
+              | _, _ => None
+              end
+          | _ => None
+          end
       end
   | [c1; c2] =>
       match c1, c2 with
@@ -2280,11 +2329,96 @@ Definition module_declarations (s : string) : option (list jvalue) :=
     [Extraction Language JSON] module ([s]) and pull out one
     non-recursive ([real_decl_of_module_json]) or self-recursive
     ([real_fix_decl_of_module_json]) declaration by name. *)
+Definition intrinsic_base_names : list string :=
+  ["add"; "sub"; "mul"; "ltb"; "leb"; "eqb"; "andb"; "orb"; "negb";
+   "ropp"; "rabs"; "sqrt"; "rplus"; "rmult"; "rminus"; "rdiv"; "rinv";
+   "rmax"; "rmin"; "exp"; "ln"; "rpower"; "fst"; "snd"; "iZR"; "q2R"].
+
+Definition in_names (n : string) (ns : list string) : bool :=
+  List.existsb (fun s => if string_dec n s then true else false) ns.
+
+Definition is_intrinsic_name (types : list (string * jvalue)) (n : string) : bool :=
+  orb (in_names (resolve_intrinsic_name types n) intrinsic_base_names)
+      (in_names (strip_trailing_digits n) intrinsic_base_names).
+
+(** Zero-argument constants. A real [Definition scale_factor : Z := 7.]
+    extracts as a [decl:term] whose [value] is an [expr:lambda] with an
+    *empty* [argnames] list (confirmed by probe -- docs/roadmap.md's
+    phase 2 entry). Such a declaration cannot be a group member:
+    [ERecGroup] binds every member to a parameter and a constant has
+    none. So instead it is *inlined* -- every [expr:global] naming one
+    is replaced, in the raw JSON, by that constant's own body, before
+    any member is parsed. A constant is by definition a closed term, so
+    substituting it changes nothing about meaning; the cost is that the
+    body is duplicated once per use, which is the right trade for
+    constants (literals and small closed expressions) and is exactly
+    why the same treatment is deliberately *not* given to functions.
+
+    One shape is excluded here: a zero-argument declaration whose body
+    is a *bare* [expr:global] is an eta-reduced alias, not a constant,
+    and is already handled as a forwarding member ([MMAlias] below). *)
+Definition const_table (types : list (string * jvalue)) (decls : list jvalue) : list (string * jvalue) :=
+  (fix go (ds : list jvalue) : list (string * jvalue) :=
+     match ds with
+     | [] => []
+     | JObject fs :: rest =>
+         match jwhat fs, jname fs, jfield fs "value" with
+         | Some "decl:term", Some n, Some (JObject vfs) =>
+             if is_intrinsic_name types n then go rest else
+             match jwhat vfs, jfield vfs "argnames", jfield vfs "body" with
+             | Some "expr:lambda", Some (JArray []), Some bodyj =>
+                 match bodyj with
+                 | JObject bfs =>
+                     match jwhat bfs with
+                     | Some "expr:global" => go rest
+                     | _ => (n, bodyj) :: go rest
+                     end
+                 | _ => (n, bodyj) :: go rest
+                 end
+             | _, _, _ => go rest
+             end
+         | _, _, _ => go rest
+         end
+     | _ :: rest => go rest
+     end) decls.
+
+Definition lookup_const (ct : list (string * jvalue)) (n : string) : option jvalue :=
+  (fix go (ts : list (string * jvalue)) : option jvalue :=
+     match ts with
+     | [] => None
+     | (n', b) :: rest => if string_dec n n' then Some b else go rest
+     end) ct.
+
+(** Substitute every constant reference by its body, recursively (a
+    constant may be defined in terms of another), bounded by [fuel] the
+    same way every other traversal in this file is. *)
+Fixpoint inline_consts (fuel : nat) (ct : list (string * jvalue)) (j : jvalue) : jvalue :=
+  match fuel with
+  | O => j
+  | S f =>
+      match j with
+      | JObject fs =>
+          match jwhat fs, jname fs with
+          | Some "expr:global", Some g =>
+              match lookup_const ct g with
+              | Some body => inline_consts f ct body
+              | None => j
+              end
+          | _, _ => JObject (List.map (fun kv => (fst kv, inline_consts f ct (snd kv))) fs)
+          end
+      | JArray vs => JArray (List.map (inline_consts f ct) vs)
+      | _ => j
+      end
+  end.
+
 Definition real_decl_of_module_json (s target : string) : option real_decl :=
   match module_declarations s with
   | Some decls =>
       match find_decl_by_name decls target with
-      | Some declj => decl_term_of_json (module_decl_types decls) (S (String.length s)) declj
+      | Some declj =>
+          decl_term_of_json (module_decl_types decls) (S (String.length s))
+            (inline_consts (S (String.length s))
+               (const_table (module_decl_types decls) decls) declj)
       | None => None
       end
   | None => None
@@ -2294,7 +2428,10 @@ Definition real_fix_decl_of_module_json (s target : string) : option real_fix_de
   match module_declarations s with
   | Some decls =>
       match find_decl_by_name decls target with
-      | Some declj => decl_fixgroup_item_of_json (module_decl_types decls) (S (String.length s)) declj
+      | Some declj =>
+          decl_fixgroup_item_of_json (module_decl_types decls) (S (String.length s))
+            (inline_consts (S (String.length s))
+               (const_table (module_decl_types decls) decls) declj)
       | None => None
       end
   | None => None
@@ -2306,7 +2443,10 @@ Definition real_fix_decl_multi_of_module_json (s target : string) : option real_
   match module_declarations s with
   | Some decls =>
       match find_decl_by_name decls target with
-      | Some declj => decl_fixgroup_item_multi_of_json (module_decl_types decls) (S (String.length s)) declj
+      | Some declj =>
+          decl_fixgroup_item_multi_of_json (module_decl_types decls) (S (String.length s))
+            (inline_consts (S (String.length s))
+               (const_table (module_decl_types decls) decls) declj)
       | None => None
       end
   | None => None
@@ -2319,7 +2459,10 @@ Definition real_fix_group_decl_of_module_json (s target : string) : option real_
   match module_declarations s with
   | Some decls =>
       match find_fixgroup_by_member_name decls target with
-      | Some declj => decl_fixgroup_of_json (module_decl_types decls) (S (String.length s)) declj
+      | Some declj =>
+          decl_fixgroup_of_json (module_decl_types decls) (S (String.length s))
+            (inline_consts (S (String.length s))
+               (const_table (module_decl_types decls) decls) declj)
       | None => None
       end
   | None => None
@@ -2351,22 +2494,11 @@ Definition real_fix_group_decl_of_module_json (s target : string) : option real_
 
 Inductive module_member_raw : Type :=
   | MMFun (name : string) (argnames : list string) (bodyj : jvalue)
-  | MMAlias (name : string) (target : string).
+  | MMAlias (name : string) (target : string)
+  | MMEta (name : string).
 
 Definition raw_name (m : module_member_raw) : string :=
-  match m with MMFun n _ _ => n | MMAlias n _ => n end.
-
-Definition intrinsic_base_names : list string :=
-  ["add"; "sub"; "mul"; "ltb"; "leb"; "eqb"; "andb"; "orb"; "negb";
-   "ropp"; "rabs"; "sqrt"; "rplus"; "rmult"; "rminus"; "rdiv"; "rinv";
-   "rmax"; "rmin"; "exp"; "ln"; "rpower"; "fst"; "snd"; "iZR"; "q2R"].
-
-Definition in_names (n : string) (ns : list string) : bool :=
-  List.existsb (fun s => if string_dec n s then true else false) ns.
-
-Definition is_intrinsic_name (types : list (string * jvalue)) (n : string) : bool :=
-  orb (in_names (resolve_intrinsic_name types n) intrinsic_base_names)
-      (in_names (strip_trailing_digits n) intrinsic_base_names).
+  match m with MMFun n _ _ => n | MMAlias n _ => n | MMEta n => n end.
 
 (** A [value] node of a declaration or fixgroup item, as one raw member. *)
 Definition raw_member_of_value (types : list (string * jvalue)) (n : string) (vj : jvalue) : option module_member_raw :=
@@ -2492,6 +2624,7 @@ Definition raw_deps (fuel : nat) (m : module_member_raw) : list string :=
   match m with
   | MMFun _ _ bodyj => jglobals fuel bodyj
   | MMAlias _ g => [g]
+  | MMEta _ => []
   end.
 
 (** The target's transitive closure over [raw_deps], restricted to
@@ -2522,6 +2655,56 @@ Definition member_closure (fuel : nat) (raws : list module_member_raw) (target :
          end
      end) (List.length raws) [target].
 
+(** Globals in *value* position -- everywhere except the [func] field
+    of an [expr:apply] that is itself a plain [expr:global], which is
+    an ordinary call site ([real_app_of_json]/[real_call_or_app]
+    already handle those). An *intrinsic* reaching this list is a
+    built-in function used as a first-class value: a typeclass
+    dictionary's own field, for instance, since a real multi-method
+    [Instance] extracts as a constructor applied to bare globals
+    (confirmed by probe). Such a name needs a member to point at, which
+    [MMEta] supplies by eta-expanding the intrinsic to a function of
+    its declared arity -- the same forwarding-member trick [MMAlias]
+    already uses, just sourced from a value reference rather than from
+    an eta-reduced declaration. *)
+Fixpoint value_globals (fuel : nat) (j : jvalue) : list string :=
+  match fuel with
+  | O => []
+  | S f =>
+      match j with
+      | JObject fs =>
+          match jwhat fs with
+          | Some "expr:global" =>
+              match jname fs with Some n => [n] | None => [] end
+          | Some "expr:apply" =>
+              ((match jfield fs "func" with
+                | Some (JObject ffs) =>
+                    match jwhat ffs with
+                    | Some "expr:global" => []
+                    | _ => value_globals f (JObject ffs)
+                    end
+                | Some other => value_globals f other
+                | None => []
+                end)
+               ++ (match jfield fs "args" with
+                   | Some a => value_globals f a
+                   | None => []
+                   end))%list
+          | _ => List.concat (List.map (fun kv => value_globals f (snd kv)) fs)
+          end
+      | JArray vs => List.concat (List.map (value_globals f) vs)
+      | _ => []
+      end
+  end.
+
+Fixpoint dedup_names (ns : list string) (seen : list string) : list string :=
+  match ns with
+  | [] => []
+  | n :: rest =>
+      if in_names n seen then dedup_names rest seen
+      else n :: dedup_names rest (n :: seen)
+  end.
+
 Definition parse_member (types : list (string * jvalue)) (names : list var) (fuel : nat)
     (raws : list module_member_raw) (m : module_member_raw) : option (var * list var * real_expr) :=
   match m with
@@ -2545,6 +2728,16 @@ Definition parse_member (types : list (string * jvalue)) (names : list var) (fue
           | None => None
           end
       end
+  | MMEta n =>
+      match lookup_decl_type types n with
+      | Some t =>
+          match jtype_arity fuel t with
+          | 1 => Some (n, ["a"], RApp1 (resolve_intrinsic_name types n) (RRel "a"))
+          | 2 => Some (n, ["a"; "b"], RApp2 (resolve_intrinsic_name types n) (RRel "a") (RRel "b"))
+          | _ => None
+          end
+      | None => None
+      end
   end.
 
 Definition real_module_decl_of_module_json (s target : string) : option real_module_decl :=
@@ -2552,13 +2745,31 @@ Definition real_module_decl_of_module_json (s target : string) : option real_mod
   | Some decls =>
       let types := module_decl_types decls in
       let fuel := S (String.length s) in
-      let raws := raw_members_of_decls types decls in
+      let ct := const_table types decls in
+      let raws :=
+        List.map (fun m => match m with
+                           | MMFun n ans bodyj => MMFun n ans (inline_consts fuel ct bodyj)
+                           | _ => m
+                           end)
+          (raw_members_of_decls types decls) in
       match find_raw raws target with
       | None => None
       | Some _ =>
           let closure := member_closure fuel raws target in
           let members := List.filter (fun m => in_names (raw_name m) closure) raws in
-          let names := List.map raw_name members in
+          let etas :=
+            List.map MMEta
+              (List.filter
+                 (fun n => andb (is_intrinsic_name types n)
+                             (negb (in_names n (List.map raw_name members))))
+                 (dedup_names
+                    (List.concat
+                       (List.map (fun m => match m with
+                                           | MMFun _ _ b => value_globals fuel b
+                                           | _ => []
+                                           end) members)) [])) in
+          let all_members := (members ++ etas)%list in
+          let names := List.map raw_name all_members in
           match
             (fix go (ms : list module_member_raw) : option (list (var * list var * real_expr)) :=
                match ms with
@@ -2568,7 +2779,7 @@ Definition real_module_decl_of_module_json (s target : string) : option real_mod
                    | Some x, Some xs => Some (x :: xs)
                    | _, _ => None
                    end
-               end) members
+               end) all_members
           with
           | Some fns => Some (mk_real_module_decl fns)
           | None => None

@@ -442,7 +442,47 @@ Inductive real_expr : Type :=
   | RRecordN (es : list real_expr)
   | RProjN (nskip : nat) (last : bool) (scrutinee : real_expr)
   | RGlobalRef (name : var)
-  | RAppE (f : real_expr) (args : list real_expr).
+  | RAppE (f : real_expr) (args : list real_expr)
+  | RProjLet (nskip : nat) (last : bool) (x : var) (scrutinee body : real_expr)
+  | RLam (x : var) (body : real_expr).
+
+(** [RLam x body]: an anonymous function appearing *inside* a
+    declaration's body rather than as its outer [argnames] wrapper.
+    A real [Instance] whose method is written as a library function
+    directly ([bop1 := andb]) extracts exactly this way, confirmed by
+    probe: [andb] has no top-level declaration of its own to point at
+    (it inlines on the spot, as this project's own header already
+    records), so the dictionary is built from literal [expr:lambda]
+    nodes instead of bare globals.
+
+    Like [RGlobalRef]/[RAppE], and for a concrete representational
+    reason rather than convenience: [real_eval] returns a [value], and
+    [Lang.v]'s [VClosure] carries an [expr] body, not a [real_expr]
+    one -- so there is no [value] this shape could evaluate to at all.
+    It is therefore [None] under both [real_eval] and [real_to_expr]
+    (leaving [real_to_expr_preserves_semantics] vacuous for it, which
+    is also what keeps that theorem *true*: giving [real_to_expr] an
+    [ELam] here while [real_eval] stayed [None] would make the two
+    sides disagree), and only [real_to_expr_ctx] translates it, to the
+    already-proven [ELam]. *)
+
+(** [RProjLet nskip last x scrutinee body]: [RProjN]'s own shape with
+    the field *used* instead of merely returned -- a single-case
+    [pat:constructor] match that binds one field (every other name in
+    the pattern being ["_"]) and then evaluates an arbitrary body with
+    it in scope. This is literally a destructuring [let], and it is how
+    a real multi-method typeclass method reaches its dictionary:
+    probed directly (docs/roadmap.md's phase 2 entry), a two-method
+    [Class]'s method body extracts as [match h with Build_Ops opadd _
+    => opadd <args> end], which [RProjN] cannot represent because its
+    own recognizer requires the body to be the bound name *bare*.
+    Unlike [RGlobalRef]/[RAppE], this is an ordinary value-level
+    construct with nothing call-shaped about it, so it is *not*
+    [None]-by-default: [real_eval] evaluates it, [real_to_expr]
+    translates it to an already-proven [ELet] over the same
+    [expr_skip_snd] projection chain [RProjN] uses, and
+    [real_to_expr_preserves_semantics] gets a real proof bullet rather
+    than a vacuous one. *)
 
 (** [RGlobalRef name]/[RAppE f args]: the two shapes typeclass-style
     dictionary passing needs once a whole module is linked as one
@@ -673,6 +713,21 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
       end
   | RGlobalRef _ => None
   | RAppE _ _ => None
+  | RProjLet nskip last x scrutinee body =>
+      match real_eval rho scrutinee with
+      | Some v =>
+          match value_skip_snd nskip v with
+          | Some v' =>
+              if last then real_eval ((x, v') :: rho) body
+              else match v' with
+                   | VPair v1 _ => real_eval ((x, v1) :: rho) body
+                   | _ => None
+                   end
+          | None => None
+          end
+      | None => None
+      end
+  | RLam _ _ => None
   end.
 
 (** The translator: recognize each intrinsic by the exact unqualified
@@ -809,6 +864,13 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
       end
   | RGlobalRef _ => None
   | RAppE _ _ => None
+  | RProjLet nskip last x scrutinee body =>
+      match real_to_expr scrutinee, real_to_expr body with
+      | Some s, Some b =>
+          Some (ELet x (if last then expr_skip_snd nskip s else EFst (expr_skip_snd nskip s)) b)
+      | _, _ => None
+      end
+  | RLam _ _ => None
   end.
 
 (** [real_expr] has no closures/recursion at all (that is exactly what
@@ -876,6 +938,13 @@ Fixpoint real_expr_depth (re : real_expr) : nat :=
                | [] => O
                | e :: rest => Nat.max (real_expr_depth e) (list_max_depth rest)
                end) args))
+  | RProjLet nskip last _ scrutinee body =>
+      (* the [ELet] itself costs one [eval] step, and its two halves
+         are evaluated at the same remaining fuel -- hence the leading
+         [S] over a max, unlike [RProjN]'s bare skip count. *)
+      S (Nat.max ((nskip + (if last then 0 else 1)) + real_expr_depth scrutinee)
+                 (real_expr_depth body))
+  | RLam _ body => S (real_expr_depth body)
   end.
 
 (** A *named* copy of [real_expr_depth]'s own anonymous [RRecordN]
@@ -1345,6 +1414,40 @@ Proof.
     discriminate Htrans.
   - (* RAppE: same. *)
     discriminate Htrans.
+  - (* RProjLet: [RProjN]'s own bullet plus an [ELet] step. The body's
+       induction hypothesis is applied *after* the projected value is
+       in hand, since the environment it runs in mentions that value. *)
+    destruct (real_to_expr re1) as [es|] eqn:Hres; [|discriminate].
+    destruct (real_to_expr re2) as [eb|] eqn:Hreb; [|discriminate].
+    inversion Htrans; subst e.
+    destruct fuel as [|fuel']; [simpl in Hfuel; lia|].
+    destruct last eqn:Hlast; simpl in Hfuel.
+    + (* last field: the projection is the bare skip chain *)
+      assert (Hskip : (nskip < fuel')%nat) by lia.
+      assert (Hd1 : (real_expr_depth re1 < fuel' - nskip)%nat) by lia.
+      assert (Hdb : (real_expr_depth re2 < fuel')%nat) by lia.
+      pose proof (IHre1 es eq_refl (fuel' - nskip)%nat rho Hd1) as IH1.
+      simpl. rewrite (eval_expr_skip_snd nskip fuel' rho es Hskip), IH1.
+      destruct (real_eval rho re1) as [v|]; [| reflexivity].
+      destruct (value_skip_snd nskip v) as [v'|]; [| reflexivity].
+      exact (IHre2 eb eq_refl fuel' ((x, v') :: rho) Hdb).
+    + (* not last: one [EFst] wraps the skip chain, costing one more
+         [eval] step than the [last] case above *)
+      destruct fuel' as [|fuel'']; [lia|].
+      assert (Hskip : (nskip < fuel'')%nat) by lia.
+      assert (Hd1 : (real_expr_depth re1 < fuel'' - nskip)%nat) by lia.
+      assert (Hdb : (real_expr_depth re2 < S fuel'')%nat) by lia.
+      pose proof (IHre1 es eq_refl (fuel'' - nskip)%nat rho Hd1) as IH1.
+      simpl. rewrite (eval_expr_skip_snd nskip fuel'' rho es Hskip), IH1.
+      destruct (real_eval rho re1) as [v|]; [| reflexivity].
+      destruct (value_skip_snd nskip v) as [v'|]; [| reflexivity].
+      destruct v' as [z0|b0|v1 v2|f0|s0 pr0 bd0 ce0|vs0|rk1 rv1 rk2 rv2
+                     |cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|rn0
+                     |cga cgb cgc| |sov|av]; try reflexivity.
+      exact (IHre2 eb eq_refl (S fuel'') ((x, v1) :: rho) Hdb).
+  - (* RLam: [real_to_expr] gives it [None] unconditionally, like
+       [RGlobalRef]/[RAppE]; [Htrans] is vacuous. *)
+    discriminate Htrans.
 Qed.
 
 (** [real_to_expr_ctx]: [real_to_expr] again, case for case, but
@@ -1527,6 +1630,17 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
                  | None => None
                  end
              end) args f'
+      | None => None
+      end
+  | RProjLet nskip last x scrutinee body =>
+      match real_to_expr_ctx self siblings scrutinee, real_to_expr_ctx self siblings body with
+      | Some s, Some b =>
+          Some (ELet x (if last then expr_skip_snd nskip s else EFst (expr_skip_snd nskip s)) b)
+      | _, _ => None
+      end
+  | RLam x body =>
+      match real_to_expr_ctx self siblings body with
+      | Some b => Some (ELam x b)
       | None => None
       end
   end.

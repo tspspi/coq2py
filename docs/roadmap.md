@@ -397,13 +397,81 @@ existing convention):
    `SyntaxError`, not a silent miscompile; the standalone, non-linked
    path already renames a *def* named `from` to `from_`.)
 
-   Still open in this phase: multi-method classes (a projection out of
-   an N-field dictionary applied to arguments — `RAppE` of an `RProjN`
-   — is representable now but has not been probed), zero-argument
-   constants as members, and an in-Coq instance check for the linked
-   path in `examples/NaturalCoq.v` (the existing four instances there
-   are checked the same CLI-level way, so this is parity, not a gap in
-   the proof story).
+   **Second slice landed: constants, multi-method classes, and the
+   in-Coq instance check — closing phase 2 as scoped.** Two more fresh
+   probes drove it, and the first one corrected a guess this file had
+   recorded: a multi-method class does *not* reach its dictionary by
+   `RAppE` of an `RProjN`. A real two-method `Class`'s method body
+   extracts as a single-case `pat:constructor` match that **binds** one
+   field and then uses it, which `RProjN` cannot represent at all — its
+   own recognizer requires the body to be the bound name *bare*. The
+   missing shape was therefore a destructuring let, `RProjLet nskip
+   last x scrutinee body`, landing on the already-proven `ELet` over
+   the same `expr_skip_snd` projection chain. Unlike `RGlobalRef`/
+   `RAppE` it is an ordinary value-level construct, so it is *not*
+   `None`-by-default: `real_eval` evaluates it and
+   `real_to_expr_preserves_semantics` gained a real proof bullet, not a
+   vacuous one.
+
+   Three further pieces, all confirmed against the probes rather than
+   argued:
+   - **Zero-argument constants.** A real `Definition c : Z := 7.`
+     extracts as a `decl:term` with an empty `argnames`, and cannot be
+     a group member (`ERecGroup` binds every member to a parameter).
+     So a constant is *inlined*: every `expr:global` naming one is
+     replaced by its own body in the raw JSON before parsing,
+     recursively, since a constant may be defined from another. A
+     constant is a closed term, so this preserves meaning by
+     construction; the cost is one copy per use, which is why it is
+     deliberately not extended to functions. Applied to the linked path
+     and to all four earlier module entry points, so a constant
+     referencing a constant now works as a target too.
+   - **Intrinsics as first-class values.** A multi-method `Instance`
+     extracts as its constructor applied to bare method references, so
+     a built-in can appear in *value* position rather than as a call.
+     `MMEta` eta-expands such a name to a forwarding member of its
+     declared arity — the same trick `MMAlias` already used, sourced
+     from a value reference instead of an eta-reduced declaration.
+   - **Anonymous lambdas.** Writing the instance the most natural way
+     (`bop1 := andb`) yields no global to point at, because `andb`
+     inlines on the spot; the dictionary is built from literal
+     `expr:lambda` nodes. `RLam` covers those. It is `None` under both
+     `real_eval` and `real_to_expr` for a concrete representational
+     reason, not convenience: `real_eval` returns a `value`, and
+     `VClosure` carries an `expr` body rather than a `real_expr` one,
+     so there is no value this shape could evaluate to — and giving
+     `real_to_expr` an `ELam` while `real_eval` stayed `None` would
+     make the preservation theorem *false*. `real_to_expr_ctx`
+     translates it, as with every other call-category shape.
+
+   `Print Assumptions` on all six headline theorems is unchanged, and
+   every declaration the earlier shapes recognized still produces
+   byte-identical output. Confirmed through the real binary and
+   `python3`: a constant chain (`apply_scale(4) = 36`, `offset() = 8`),
+   a two-method class via named methods (`combine_z(3,5) = 20`), the
+   generic function applied to a *caller-supplied* dictionary (so the
+   dictionary really is first-class), and the same class written the
+   direct way with inlined library methods.
+
+   The in-Coq instance check is landed too, in
+   `examples/NaturalCoq.v`: a real `Class`/`Instance`/generic-function
+   trio, its five-member linked module hand-written to match the
+   captured JSON, translated, checked `expr_idents_valid`, proved equal
+   to the real Gallina function on **every** input as a `forall` rather
+   than a spot check, and the hand-built module proved equal to what
+   `real_module_decl_of_module_json` produces from the literal bytes
+   `coqc` emitted.
+
+   **Phase 2 is therefore closed as scoped**, with coinductives
+   recorded above as out of scope for a strict target (the JSON has
+   erased the inductive/coinductive distinction, so faithful support
+   needs an out-of-band list plus a thunking transformation, and
+   nothing targeted needs corecursion). What remains genuinely open is
+   not a gap in these three items but their natural next step: the
+   recognizer covers the shapes Coq's extraction actually emits for
+   modules and classes, not the open-ended set of shapes it *could*
+   emit, which this project has consistently declined to chase. Next:
+   phase 3.
 3. **The general compositional `R`-vs-float correspondence theorem**:
    Flocq-scale relative-error propagation through nested arithmetic.
    Attempt only once phases 1-2 are stable; this file currently scopes it
