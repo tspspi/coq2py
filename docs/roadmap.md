@@ -2095,3 +2095,56 @@ remainder, so cost is quadratic in token count. The fix is to realize
 the generic `jvalue` parser as a single index-walking pass, which is
 the same category of move `take_while`/`expect`/`parse_qtext` already
 got, one level up. Recorded here rather than attempted so far.
+
+## Ingestion performance: two more O(n^2) spots, both outside the parser
+
+The entry above recorded megabyte-scale `R` modules as still slow and
+named the suspected cause. Measured properly, there were two, and the
+one that dominated was not this project's code at all.
+
+**`String.length`.** Coq's own `String.length` recurses one character
+at a time, and under `ExtrOcamlNativeString` each step slices off the
+rest of the string -- so measuring an n-byte string copies O(n^2)
+bytes. Measured directly in isolation: 300KB takes 15 seconds. Every
+entry point derives its parser fuel from `String.length s`, so a
+megabyte module spent minutes before reading a single token. Realized
+to OCaml's own O(1) `String.length`.
+
+**The parser's own remainder copies.** The four existing realizers
+each fixed a per-token linear scan, but every one of them still
+returned the remaining input as a fresh `String.sub`. That is an O(n)
+copy per token, which no realizer of an individual primitive can fix,
+because the cost is in the API shape -- "return the rest of the
+string" -- not in any one function. `parse_jvalue`, the whole
+recursive descent, is now realized as a single index-walking pass that
+slices exactly once, for the leftover after the top-level value. It
+follows `RealJson.v`'s grammar case for case, including the parts that
+are not standard JSON: a backslash escapes the next character
+literally, trailing commas are accepted in objects and arrays, and
+numbers are integers with an optional leading minus and at least one
+digit. The `fuel` argument is ignored, which is the one deliberate
+difference: it exists so Coq can see the recursion terminates, and
+every caller passes `S (String.length s)`, which no input can exhaust.
+
+Both are the same unverified-but-standard extraction step as the
+realizers already there and as `Z`/`float`/`int63` themselves: the Coq
+definitions and every proof about them, `jvalue_parse_print_roundtrip`
+included, are untouched. The parser realizer is a bigger step than the
+others, so it is checked by differential testing: the generated Python
+for twelve targets across seven real extracted modules is byte-identical
+before and after, and stayed so through both changes.
+
+Measured effect, same machine, same modules:
+
+| Module | Before | After |
+|---|---|---|
+| 10 KB | 0.13 s | 0.01 s |
+| 69 KB | 7.3 s | 0.01 s |
+| 113 KB | 3.7 s | 0.01 s |
+| 1.1 MB (two targets) | 1416 s | under 1 s |
+
+That removes the last practical obstacle to extracting `R`-valued
+formulas: a module that drags in `ClassicalDedekindReals` is now read
+in well under a second rather than tens of minutes. The raised stack
+limit is still required for megabyte modules, since the recursive
+descent is not tail-recursive.

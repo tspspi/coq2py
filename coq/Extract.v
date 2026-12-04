@@ -188,6 +188,121 @@ Extract Constant parse_text_chars => "(fun s ->
     in place, under 0.1s with this one additionally. Realized as a
     single O(n) scan that checks the leading quote *and* walks the
     content in one pass, folding [parse_text_chars]'s own job in. *)
+(** [String.length] is the last O(n^2) in the ingestion path, and the
+    most surprising one, because it is not this project's code at all.
+    Coq's [String.length] recurses one character at a time, and under
+    [ExtrOcamlNativeString] each step slices the rest of the string --
+    so measuring the length of an n-byte string copies O(n^2) bytes.
+    Measured directly: 300KB takes 15 seconds. Every entry point
+    derives its parser fuel from [String.length s], so a megabyte-scale
+    module paid minutes before a single token was read. OCaml's own
+    [String.length] is O(1). *)
+Extract Constant String.length => "String.length".
+
+(** [parse_jvalue] -- the whole recursive-descent JSON reader for a
+    real [coqc] module -- realized as one index-walking pass.
+
+    The four realizers above each fixed a *per-token* linear scan, but
+    every one of them still returns the remaining input as a fresh
+    [String.sub]. That is an O(n) copy per token, so reading an
+    n-byte module costs O(n * tokens): measured, 10KB in 0.13s, 69KB
+    in 7.3s, and a 1.1MB module (which is what any module mentioning
+    classical [R] weighs, since it drags in ClassicalDedekindReals)
+    in tens of minutes. No realizer of an individual primitive can
+    fix that, because the cost is in the API shape -- "return the
+    rest of the string" -- not in any one function.
+
+    Realizing the recursive descent itself does fix it: the OCaml
+    below carries an *index* through the whole parse and slices
+    exactly once, for the leftover after the top-level value. It
+    follows [RealJson.v]'s own grammar case for case, including the
+    details that are not standard JSON: a backslash escapes the next
+    character literally (so [\n] reads as the letter n, matching
+    [parse_qtext] above and the Coq definition it realizes), trailing
+    commas are accepted in objects and arrays (Coq's [parse_members]/
+    [parse_elems] re-check for the closing brace after a comma), and
+    numbers are integers with an optional leading minus and at least
+    one digit.
+
+    One deliberate difference: the [fuel] argument is ignored. Coq
+    needs it to see that the recursion terminates; OCaml does not, and
+    every caller passes [S (String.length s)], which no input can
+    exhaust (each nesting level and each member consumes at least one
+    character). So the realizer is more permissive than the Coq
+    function only on inputs no caller can produce.
+
+    This is the same unverified-but-standard extraction step as the
+    realizers above and as [Z]/[float]/[int63] themselves: the Coq
+    definition and every proof about it ([jvalue_parse_print_roundtrip])
+    are untouched. It is a bigger step than the others, so it is
+    checked by differential testing -- the generated Python for every
+    probe module in the suite is byte-identical before and after. *)
+Extract Constant parse_jvalue => "(fun _fuel s ->
+  let n = String.length s in
+  let is_ws c = c = ' ' || c = '\n' || c = '\r' || c = '\t' in
+  let is_dig c = c >= '0' && c <= '9' in
+  let rec skip i = if i < n && is_ws s.[i] then skip (i + 1) else i in
+  let lit i w =
+    let l = String.length w in
+    i + l <= n && String.sub s i l = w
+  in
+  let rec qtext i =
+    if i >= n || s.[i] <> '""' then raise Exit
+    else
+      let b = Buffer.create 16 in
+      let rec go i =
+        if i >= n then raise Exit
+        else if s.[i] = '""' then (Buffer.contents b, i + 1)
+        else if s.[i] = '\\' then
+          (if i + 1 >= n then raise Exit
+           else (Buffer.add_char b s.[i + 1]; go (i + 2)))
+        else (Buffer.add_char b s.[i]; go (i + 1))
+      in go (i + 1)
+  and value i =
+    let i = skip i in
+    if i >= n then raise Exit
+    else if s.[i] = '{' then
+      let rec members i acc =
+        let i = skip i in
+        if i < n && s.[i] = '}' then (List.rev acc, i + 1)
+        else
+          let (k, i) = qtext i in
+          let i = skip i in
+          if i >= n || s.[i] <> ':' then raise Exit
+          else
+            let (v, i) = value (i + 1) in
+            let i = skip i in
+            if i < n && s.[i] = ',' then members (i + 1) ((k, v) :: acc)
+            else if i < n && s.[i] = '}' then (List.rev ((k, v) :: acc), i + 1)
+            else raise Exit
+      in
+      let (fs, i) = members (i + 1) [] in (JObject fs, i)
+    else if s.[i] = '[' then
+      let rec elems i acc =
+        let i = skip i in
+        if i < n && s.[i] = ']' then (List.rev acc, i + 1)
+        else
+          let (v, i) = value i in
+          let i = skip i in
+          if i < n && s.[i] = ',' then elems (i + 1) (v :: acc)
+          else if i < n && s.[i] = ']' then (List.rev (v :: acc), i + 1)
+          else raise Exit
+      in
+      let (vs, i) = elems (i + 1) [] in (JArray vs, i)
+    else if s.[i] = '""' then let (t, i) = qtext i in (JString t, i)
+    else if lit i ""true"" then (JBool true, i + 4)
+    else if lit i ""false"" then (JBool false, i + 5)
+    else if lit i ""null"" then (JNull, i + 4)
+    else
+      let j = if s.[i] = '-' then i + 1 else i in
+      let k = ref j in
+      while !k < n && is_dig s.[!k] do incr k done;
+      if !k = j then raise Exit
+      else (JNum (int_of_string (String.sub s i (!k - i))), !k)
+  in
+  try let (v, i) = value 0 in Some (v, String.sub s i (n - i))
+  with _ -> None)".
+
 Extract Constant parse_qtext => "(fun s ->
   let n = String.length s in
   if n = 0 || s.[0] <> '""' then None
