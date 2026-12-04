@@ -2062,6 +2062,23 @@ are verified against Python `Fraction` on the real extracted module:
 `chart`, `near` and `recip` from a genuine `QArith` probe agree
 exactly on positive, negative and zero-denominator inputs.
 
+`coq/QBridge.v` closes the part of C1 that is easy to miss: it asked
+for "the same per-intrinsic semantics proofs the Z set has", and the
+integer intrinsics are anchored by *calling* Coq's own `Z.add`/`Z.mul`,
+which the rationals cannot do (their operations are recursive
+binary-`positive` arithmetic, which is the whole reason they are
+intrinsics). So the restatement needs checking rather than asserting:
+one theorem per operation, each saying the model computes exactly what
+`QArith`'s own `Qplus`/`Qmult`/`Qminus`/`Qdiv`/`Qopp`/`Qinv`/`Qle_bool`/
+`Qeq_bool` computes, numerator and denominator on the nose rather than
+up to `Qeq`. Two wrinkles worth recording: `Qminus` is `Qplus a (Qopp
+b)`, so its numerators agree by `ring` rather than by computation; and
+`Qeq_bool` is defined with `Zeq_bool` (via `Z.compare`) while
+`Qle_bool` uses `Z.leb`, so the equality case needs a small bridge
+lemma where the comparison case needs none. `Print Assumptions` on
+every theorem there lists only `PrimFloat.float : Set`, the float type
+`value` mentions, and no axiom about float behaviour.
+
 **The transcendental family (C2).** The gaps document said
 `exp`/`ln`/`sqrt` had no primitive; that was already wrong (`sqrt` is
 a `PrimFloat` primitive and `exp`/`ln`/`pow` landed earlier under a

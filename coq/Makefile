@@ -7,7 +7,7 @@
 
 COQC = coqc -Q . ""
 
-VFILES = Lang.v PyLang.v Translate.v Json.v PyRename.v PyPrint.v RealIR.v RealJson.v RealBridge.v
+VFILES = Lang.v PyLang.v Translate.v Json.v PyRename.v PyPrint.v RealIR.v RealJson.v RealBridge.v QBridge.v
 VOFILES = $(VFILES:.v=.vo)
 
 .PHONY: all extract clean
@@ -31,6 +31,9 @@ Translate.vo: Translate.v Lang.vo PyLang.vo
 
 Json.vo: Json.v Lang.vo
 	$(COQC) Json.v
+
+QBridge.vo: QBridge.v Lang.vo
+	$(COQC) QBridge.v
 
 PyRename.vo: PyRename.v PyLang.vo Json.vo
 	$(COQC) PyRename.v
