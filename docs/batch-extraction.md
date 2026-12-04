@@ -31,10 +31,15 @@ to know which Coq constructs are recognized, read
 
    ```
    coq2py --batch --module mymodule.json --out generated/ \
+          --source theory/Formulas.v \
           --commit "$(git -C /path/to/coq2py rev-parse HEAD)" \
           --date 2026-12-04 \
           formula_one formula_two formula_three
    ```
+
+   `--source` is a label recorded in each header. Extraction JSON does
+   not carry the path of the `.v` it came from, so pass it if you want
+   it there.
 
 5. Commit `generated/*.py`, and wire the check below into CI.
 
@@ -61,11 +66,11 @@ ulimit -s 131072
 ## Provenance and the regeneration check
 
 Every generated file begins with a header naming the source definition,
-the source module, an MD5 of the module bytes, the coq2py commit you
-passed, and the extraction date you passed.
+the source file and module, an MD5 of the module bytes, the coq2py
+commit you passed, and the extraction date you passed.
 
 Output is a pure function of the module bytes, the target name,
-`--commit` and `--date`. Nothing else is baked in: no timestamps, no
+`--source`, `--commit` and `--date`. Nothing else is baked in: no timestamps, no
 absolute paths. So regenerating with the same inputs is byte-identical
 by construction, and `--check` is the test for it:
 
