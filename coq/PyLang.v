@@ -106,7 +106,11 @@ Inductive pyexpr : Type :=
   | PArrLen (arr : pyexpr)
   | PArrSlice (arr lo hi : pyexpr)
   | PArrConcat (a b : pyexpr)
-  | PArrMap (x : var) (body arr : pyexpr).
+  | PArrMap (x : var) (body arr : pyexpr)
+  | PFPrim1 (fn : var) (e : pyexpr)
+  | PQOp (op : var) (e1 e2 : pyexpr)
+  | PQUn (op : var) (e : pyexpr).
+
 
 Inductive pyvalue : Type :=
   | PVZ (z : Z)
@@ -126,6 +130,30 @@ Inductive pyvalue : Type :=
   | PVNone
   | PVSome (v : pyvalue)
   | PVArr (vs : list pyvalue).
+
+(** [Lang.v]'s [as_rat]/[qop_values]/[qun_values], on [pyvalue]. The
+    arithmetic itself ([qop_apply]/[qun_apply]) is shared, not
+    duplicated. *)
+Definition pas_rat (v : pyvalue) : option (Z * Z) :=
+  match v with
+  | PVPair (PVZ n) (PVZ d) => Some (n, d)
+  | _ => None
+  end.
+
+Definition pqresult_value (r : qresult) : pyvalue :=
+  match r with QNum n d => PVPair (PVZ n) (PVZ d) | QBool b => PVBool b end.
+
+Definition pqop_values (op : var) (v1 v2 : pyvalue) : option pyvalue :=
+  match pas_rat v1, pas_rat v2 with
+  | Some (n1, d1), Some (n2, d2) => option_map pqresult_value (qop_apply op n1 d1 n2 d2)
+  | _, _ => None
+  end.
+
+Definition pqun_values (op : var) (v : pyvalue) : option pyvalue :=
+  match pas_rat v with
+  | Some (n, d) => option_map pqresult_value (qun_apply op n d)
+  | None => None
+  end.
 
 Definition pyenv := list (var * pyvalue).
 
@@ -544,6 +572,21 @@ Fixpoint peval (fuel : nat) (rho : pyenv) (e : pyexpr) : option pyvalue :=
       match peval fuel' rho a, peval fuel' rho b with
       | Some (PVArr vs), Some (PVArr ws) => Some (PVArr (vs ++ ws))
       | _, _ => None
+      end
+  | PFPrim1 fn e1 =>
+      match peval fuel' rho e1 with
+      | Some (PVFloat f) => option_map PVFloat (prim1_apply fn f)
+      | _ => None
+      end
+  | PQOp op e1 e2 =>
+      match peval fuel' rho e1, peval fuel' rho e2 with
+      | Some v1, Some v2 => pqop_values op v1 v2
+      | _, _ => None
+      end
+  | PQUn op e1 =>
+      match peval fuel' rho e1 with
+      | Some v1 => pqun_values op v1
+      | None => None
       end
   | PArrMap x body arr =>
       match peval fuel' rho arr with

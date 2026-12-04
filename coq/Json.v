@@ -850,6 +850,13 @@ Fixpoint print_expr (e : expr) : string :=
   | EArrMap x body arr =>
       "{""tag"":""arrmap"",""x"":" ++ quote_string x
         ++ ",""body"":" ++ print_expr body ++ ",""arr"":" ++ print_expr arr ++ "}"
+  | EFPrim1 fn e1 =>
+      "{""tag"":""fprim1"",""fn"":" ++ quote_string fn ++ ",""value"":" ++ print_expr e1 ++ "}"
+  | EQOp op e1 e2 =>
+      "{""tag"":""qop"",""op"":" ++ quote_string op
+        ++ ",""lhs"":" ++ print_expr e1 ++ ",""rhs"":" ++ print_expr e2 ++ "}"
+  | EQUn op e1 =>
+      "{""tag"":""qun"",""op"":" ++ quote_string op ++ ",""value"":" ++ print_expr e1 ++ "}"
   end.
 
 (** Note: this [expr_fuel] is this module's own parser-recursion-depth
@@ -910,6 +917,9 @@ Fixpoint expr_fuel (e : expr) : nat :=
       S (Nat.max (expr_fuel arr) (Nat.max (expr_fuel lo) (expr_fuel hi)))
   | EArrConcat a b => S (Nat.max (expr_fuel a) (expr_fuel b))
   | EArrMap _ body arr => S (Nat.max (expr_fuel body) (expr_fuel arr))
+  | EFPrim1 _ e1 => S (expr_fuel e1)
+  | EQOp _ e1 e2 => S (Nat.max (expr_fuel e1) (expr_fuel e2))
+  | EQUn _ e1 => S (expr_fuel e1)
   end.
 
 (** Dispatch on the full fixed literal prefix of each constructor's
@@ -2261,8 +2271,73 @@ Fixpoint parse_expr (fuel : nat) (s : string) : option (expr * string) :=
             end
         | None => None
         end
+    | None =>
+    match expect "{""tag"":""fprim1"",""fn"":" s with
+    | Some s1 =>
+        match parse_qstring s1 with
+        | Some (fn, s2) =>
+            match expect ",""value"":" s2 with
+            | Some s3 =>
+                match parse_expr fuel' s3 with
+                | Some (e1, s4) =>
+                    match expect "}" s4 with
+                    | Some s5 => Some (EFPrim1 fn e1, s5)
+                    | None => None
+                    end
+                | None => None
+                end
+            | None => None
+            end
+        | None => None
+        end
+    | None =>
+    match expect "{""tag"":""qop"",""op"":" s with
+    | Some s1 =>
+        match parse_qstring s1 with
+        | Some (op, s2) =>
+            match expect ",""lhs"":" s2 with
+            | Some s3 =>
+                match parse_expr fuel' s3 with
+                | Some (e1, s4) =>
+                    match expect ",""rhs"":" s4 with
+                    | Some s5 =>
+                        match parse_expr fuel' s5 with
+                        | Some (e2, s6) =>
+                            match expect "}" s6 with
+                            | Some s7 => Some (EQOp op e1 e2, s7)
+                            | None => None
+                            end
+                        | None => None
+                        end
+                    | None => None
+                    end
+                | None => None
+                end
+            | None => None
+            end
+        | None => None
+        end
+    | None =>
+    match expect "{""tag"":""qun"",""op"":" s with
+    | Some s1 =>
+        match parse_qstring s1 with
+        | Some (op, s2) =>
+            match expect ",""value"":" s2 with
+            | Some s3 =>
+                match parse_expr fuel' s3 with
+                | Some (e1, s4) =>
+                    match expect "}" s4 with
+                    | Some s5 => Some (EQUn op e1, s5)
+                    | None => None
+                    end
+                | None => None
+                end
+            | None => None
+            end
+        | None => None
+        end
     | None => None
-    end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
   end.
 
 Definition parse_expr_top (s : string) : option (expr * string) :=
@@ -2437,6 +2512,42 @@ Qed.
     stated explicitly: no element's own printed text can ever be
     mistaken for the literal ["]}"] that closes an *empty* array,
     since its very first character is always ["{"], never ["]"]. *)
+(** [EFPrim1]'s own [fn] is not a user identifier but one of
+    [Lang.v]'s fixed primitive names, which [expr_idents_valid] checks
+    with [is_prim1_name] rather than [is_valid_ident]. The round-trip
+    proof needs the latter, since that is what [parse_qstring_print]
+    asks for -- so: every primitive name is identifier-shaped. By
+    computation, one case per name. *)
+Lemma is_prim1_name_valid : forall fn, is_prim1_name fn = true -> is_valid_ident fn = true.
+Proof.
+  intros fn H. unfold is_prim1_name in H.
+  apply existsb_exists in H as [s0 [Hin Heq]].
+  destruct (string_dec fn s0) as [->|_]; [| discriminate].
+  simpl in Hin.
+  repeat (destruct Hin as [Hs|Hin]; [subst s0; reflexivity |]).
+  contradiction.
+Qed.
+
+Lemma is_qop_name_valid : forall op, is_qop_name op = true -> is_valid_ident op = true.
+Proof.
+  intros op H. unfold is_qop_name in H.
+  apply existsb_exists in H as [s0 [Hin Heq]].
+  destruct (string_dec op s0) as [->|_]; [| discriminate].
+  simpl in Hin.
+  repeat (destruct Hin as [Hs|Hin]; [subst s0; reflexivity |]).
+  contradiction.
+Qed.
+
+Lemma is_qun_name_valid : forall op, is_qun_name op = true -> is_valid_ident op = true.
+Proof.
+  intros op H. unfold is_qun_name in H.
+  apply existsb_exists in H as [s0 [Hin Heq]].
+  destruct (string_dec op s0) as [->|_]; [| discriminate].
+  simpl in Hin.
+  repeat (destruct Hin as [Hs|Hin]; [subst s0; reflexivity |]).
+  contradiction.
+Qed.
+
 Lemma print_expr_head_brace : forall e, exists s0, print_expr e = String "{"%char s0.
 Proof.
   destruct e; eexists; reflexivity.
@@ -2742,7 +2853,10 @@ Proof.
       | arr                   (* EArrLen *)
       | arr lo hi             (* EArrSlice *)
       | a b                   (* EArrConcat *)
-      | x body arr ];         (* EArrMap *)
+      | x body arr           (* EArrMap *)
+      | fn e1                (* EFPrim1 *)
+      | op e1 e2             (* EQOp *)
+      | op e1 ];             (* EQUn *)
   destruct fuel as [| fuel']; simpl in Hfuel; try lia;
   simpl.
   - (* EConst *)
@@ -3537,6 +3651,38 @@ reflexivity.
     rewrite ((IHn (expr_fuel body) Hlt1 body (le_n _)) Hv1 fuel' Hf1). simpl.
     repeat rewrite string_append_assoc.
     rewrite ((IHn (expr_fuel arr) Hlt2 arr (le_n _)) Hv2 fuel' Hf2). reflexivity.
+  - (* EFPrim1 *)
+    simpl in Hn.
+    assert (Hlt1 : (expr_fuel e1 < n)%nat) by lia.
+    apply andb_true_iff in Hvalid as [Hvfn Hv1].
+    assert (Hf1 : (expr_fuel e1 <= fuel')%nat) by lia.
+    repeat rewrite string_append_assoc.
+    rewrite (parse_qstring_print fn (is_prim1_name_valid fn Hvfn)). simpl.
+    repeat rewrite string_append_assoc.
+    rewrite ((IHn (expr_fuel e1) Hlt1 e1 (le_n _)) Hv1 fuel' Hf1). reflexivity.
+  - (* EQOp *)
+    simpl in Hn.
+    assert (Hlt1 : (expr_fuel e1 < n)%nat) by lia.
+    assert (Hlt2 : (expr_fuel e2 < n)%nat) by lia.
+    apply andb_true_iff in Hvalid as [Hvop Hrest].
+    apply andb_true_iff in Hrest as [Hv1 Hv2].
+    assert (Hf1 : (expr_fuel e1 <= fuel')%nat) by lia.
+    assert (Hf2 : (expr_fuel e2 <= fuel')%nat) by lia.
+    repeat rewrite string_append_assoc.
+    rewrite (parse_qstring_print op (is_qop_name_valid op Hvop)). simpl.
+    repeat rewrite string_append_assoc.
+    rewrite ((IHn (expr_fuel e1) Hlt1 e1 (le_n _)) Hv1 fuel' Hf1). simpl.
+    repeat rewrite string_append_assoc.
+    rewrite ((IHn (expr_fuel e2) Hlt2 e2 (le_n _)) Hv2 fuel' Hf2). reflexivity.
+  - (* EQUn *)
+    simpl in Hn.
+    assert (Hlt1 : (expr_fuel e1 < n)%nat) by lia.
+    apply andb_true_iff in Hvalid as [Hvop Hv1].
+    assert (Hf1 : (expr_fuel e1 <= fuel')%nat) by lia.
+    repeat rewrite string_append_assoc.
+    rewrite (parse_qstring_print op (is_qun_name_valid op Hvop)). simpl.
+    repeat rewrite string_append_assoc.
+    rewrite ((IHn (expr_fuel e1) Hlt1 e1 (le_n _)) Hv1 fuel' Hf1). reflexivity.
 
   }
   intros e Hvalid fuel Hfuel rest.

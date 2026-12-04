@@ -2035,3 +2035,63 @@ the single-target CLI:
   nonzero on any difference or missing file. Each header also records an
   MD5 of the module bytes, which identifies the input exactly without
   needing the module kept alongside.
+
+## Consumer-facing extraction: rationals and the transcendental family
+
+The other two items the external gaps document asked for (its C1 and
+C2), landed on top of the batch driver above.
+
+**Rationals (C1).** `QArith`'s operations extract as recursive binary-
+`positive` arithmetic -- correct, but absurd to run in Python -- so
+they are treated as intrinsics, the same move this project already
+makes for `Z.add`: the extracted bodies are ignored and the *names*
+are recognized. Confirmed by probe, `coqc` emits them unqualified as
+`qplus`, `qminus`, `qmult`, `qdiv`, `qopp`, `qinv`, `qle_bool`, with
+type `q`, and a literal as `Qmake` applied to a `Z` and a `positive`.
+
+A rational is an ordinary `VPair (VZ n) (VZ d)`. That is the whole
+reason this was cheap: no new `value` constructor, so none of the
+~90-site positional-pattern ripple a new value shape costs. Two new
+`expr` constructors carry the operation name (`EQOp` binary, `EQUn`
+unary) rather than one per operation. Results are **not** reduced,
+exactly as `Qplus`/`Qmult` do not reduce, so a check against the real
+Gallina function matches on the nose rather than up to `Qeq`; and
+division by zero yields zero, because `Qinv 0` is `0` in QArith rather
+than undefined. Both conventions are matched deliberately, and both
+are verified against Python `Fraction` on the real extracted module:
+`chart`, `near` and `recip` from a genuine `QArith` probe agree
+exactly on positive, negative and zero-denominator inputs.
+
+**The transcendental family (C2).** The gaps document said
+`exp`/`ln`/`sqrt` had no primitive; that was already wrong (`sqrt` is
+a `PrimFloat` primitive and `exp`/`ln`/`pow` landed earlier under a
+declared axiom category). What was genuinely missing is trigonometry.
+`EFPrim1` now carries `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+`sinh`, `cosh`, `tanh` as *one* constructor naming its function,
+because the family is open-ended and every member has the identical
+shape. The names are spelled exactly as Coq's extraction emits them
+and as Python's `math` module spells them, so neither side needs a
+translation table, and `expr_idents_valid` rejects anything outside
+the list before it can reach the printer. Nine new axioms, in the same
+honestly-scoped category as `exp`/`ln`/`pow`: `Print Assumptions`
+lists them and nothing else new.
+
+**A latent gap found while doing it, and fixed.** `real_to_expr_ctx`
+-- the translator used for every *recursive*, fixgroup-member or
+module-linked declaration -- had only `negb`/`fst`/`snd` and the
+integer/boolean operations. Every float operation was missing from it.
+So an `R`-valued formula that called another `R`-valued formula failed
+to translate, which is exactly the composition case a physics project
+hits first. Confirmed by probe before fixing (`quadform a b := sq a +
+sq b` over `R` was rejected), and confirmed working after (it extracts
+and computes correctly under `python3`). The two translators now carry
+the same intrinsic chains.
+
+**What remains, honestly.** Parsing a megabyte-scale `R` module is
+still slow: the batch driver amortizes it across targets, but a 1.1MB
+module takes tens of minutes for the first parse. The cause is
+measured, not guessed -- every parser realizer returns a *copied*
+remainder, so cost is quadratic in token count. The fix is to realize
+the generic `jvalue` parser as a single index-walking pass, which is
+the same category of move `take_while`/`expect`/`parse_qtext` already
+got, one level up. Recorded here rather than attempted so far.

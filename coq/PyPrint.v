@@ -255,6 +255,28 @@ Fixpoint py_repeat_steps (n : nat) (x : var) (body_str : string) : string :=
   | S n' => ", (" ++ x ++ " := " ++ body_str ++ ")" ++ py_repeat_steps n' x body_str
   end.
 
+(** The rational operations, as Python over 2-tuples. These mirror
+    [Lang.v]'s [qop_apply]/[qun_apply] exactly, including its
+    sign-normalization on division and QArith's own convention that
+    inverting zero gives zero rather than failing. Unreduced, as the
+    proven semantics are. *)
+Definition py_qop_body (op : var) : string :=
+  if string_dec op "qadd" then "(_qa[0] * _qb[1] + _qb[0] * _qa[1], _qa[1] * _qb[1])"
+  else if string_dec op "qsub" then "(_qa[0] * _qb[1] - _qb[0] * _qa[1], _qa[1] * _qb[1])"
+  else if string_dec op "qmul" then "(_qa[0] * _qb[0], _qa[1] * _qb[1])"
+  else if string_dec op "qdiv" then
+    "((0, _qa[1]) if _qb[0] == 0 else ((-(_qa[0] * _qb[1]), -(_qa[1] * _qb[0])) if _qb[0] < 0 else (_qa[0] * _qb[1], _qa[1] * _qb[0])))"
+  else if string_dec op "qle" then "(_qa[0] * _qb[1] <= _qb[0] * _qa[1])"
+  else if string_dec op "qlt" then "(_qa[0] * _qb[1] < _qb[0] * _qa[1])"
+  else if string_dec op "qeq" then "(_qa[0] * _qb[1] == _qb[0] * _qa[1])"
+  else "None".
+
+Definition py_qun_body (op : var) : string :=
+  if string_dec op "qopp" then "(-_qa[0], _qa[1])"
+  else if string_dec op "qinv" then
+    "((0, 1) if _qa[0] == 0 else ((-_qa[1], -_qa[0]) if _qa[0] < 0 else (_qa[1], _qa[0])))"
+  else "None".
+
 Fixpoint py_expr (e : pyexpr) : string :=
   match e with
   | PConst z => z_to_string z
@@ -445,6 +467,23 @@ Fixpoint py_expr (e : pyexpr) : string :=
           range), so this is a direct rendering, not an emulation. *)
       "(" ++ py_expr arr ++ ")[" ++ py_expr lo ++ ":" ++ py_expr hi ++ "]"
   | PArrConcat a b => "((" ++ py_expr a ++ ") + (" ++ py_expr b ++ "))"
+  | PQOp op e1 e2 =>
+      (** Both operands are bound once by an enclosing [lambda], the
+          same device [PArrMap2] uses, so neither is re-evaluated nor
+          re-printed per use -- a rational formula nests, and inlining
+          the operands textually would blow up exponentially. The
+          reserved names cannot collide: every user binder reaching
+          the printer has been renamed to [PyRename.v]'s own [v<n>]
+          shape. *)
+      "(lambda _qa, _qb: " ++ py_qop_body op ++ ")(" ++ py_expr e1 ++ ", " ++ py_expr e2 ++ ")"
+  | PQUn op e1 =>
+      "(lambda _qa: " ++ py_qun_body op ++ ")(" ++ py_expr e1 ++ ")"
+  | PFPrim1 fn e1 =>
+      (** [Lang.v]'s [is_prim1_name] list is spelled exactly as
+          Python's own [math] module spells these, and
+          [expr_idents_valid] has already rejected anything else, so
+          the name goes straight through. *)
+      "__import__(""math"")." ++ fn ++ "(" ++ py_expr e1 ++ ")"
   | PArrMap x body arr =>
       (** [PArrMap2]'s shape with the broadcasting dropped: [map] with a
           one-parameter [lambda], so [body]'s own walrus-bound [let]s

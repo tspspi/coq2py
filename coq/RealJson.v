@@ -1614,6 +1614,21 @@ Definition resolve_intrinsic_name (types : list (string * jvalue)) (fname : stri
       end
     else None
   in
+  if is_prim1_name base then
+    match lookup_decl_type types fname with
+    | Some t => if jtype_is_unop "r" "r" t then base else fname
+    | None => fname
+    end
+  else
+  match try "qplus" (jtype_is_binop "q" "q") with Some b => b | None =>
+  match try "qminus" (jtype_is_binop "q" "q") with Some b => b | None =>
+  match try "qmult" (jtype_is_binop "q" "q") with Some b => b | None =>
+  match try "qdiv" (jtype_is_binop "q" "q") with Some b => b | None =>
+  match try "qopp" (jtype_is_unop "q" "q") with Some b => b | None =>
+  match try "qinv" (jtype_is_unop "q" "q") with Some b => b | None =>
+  match try "qle_bool" (jtype_is_binop "q" "bool") with Some b => b | None =>
+  match try "qlt_bool" (jtype_is_binop "q" "bool") with Some b => b | None =>
+  match try "qeq_bool" (jtype_is_binop "q" "bool") with Some b => b | None =>
   match try "add" (jtype_is_binop "z" "z") with Some b => b | None =>
   match try "sub" (jtype_is_binop "z" "z") with Some b => b | None =>
   match try "mul" (jtype_is_binop "z" "z") with Some b => b | None =>
@@ -1631,7 +1646,8 @@ Definition resolve_intrinsic_name (types : list (string * jvalue)) (fname : stri
   match try "rminus" (jtype_is_binop "r" "r") with Some b => b | None =>
   match try "rdiv" (jtype_is_binop "r" "r") with Some b => b | None =>
   fname
-  end end end end end end end end end end end end end end end end.
+  end end end end end end end end end end end end end end end end
+  end end end end end end end end end.
 
 (** [self] names the enclosing [fixgroup:item] (if any): a real,
     self-recursive call extracts as an ordinary [expr:apply] whose
@@ -1745,6 +1761,15 @@ Fixpoint real_expr_of_json (self : option var) (siblings : list var) (types : li
               match real_expr_of_json self siblings types fuel' a with
               | Some a' => Some (RSome a')
               | None => None
+              end
+          | Some "Qmake", Some (JArray [numj; denj]) =>
+              (* A rational literal. [Qden] is a [positive], so it is
+                 decoded with [positive_of_json] and widened to [Z] --
+                 the pair-of-integers shape [Lang.v]'s rational
+                 operations work on. *)
+              match z_of_json fuel' numj, positive_of_json fuel' denj with
+              | Some num, Some den => Some (RPair (RZLit num) (RZLit (Zpos den)))
+              | _, _ => None
               end
           | _, Some (JArray (a :: b :: rest)) =>
               (* a genuinely N-ary record constructor (N >= 2 fields),
@@ -2332,7 +2357,10 @@ Definition module_declarations (s : string) : option (list jvalue) :=
 Definition intrinsic_base_names : list string :=
   ["add"; "sub"; "mul"; "ltb"; "leb"; "eqb"; "andb"; "orb"; "negb";
    "ropp"; "rabs"; "sqrt"; "rplus"; "rmult"; "rminus"; "rdiv"; "rinv";
-   "rmax"; "rmin"; "exp"; "ln"; "rpower"; "fst"; "snd"; "iZR"; "q2R"].
+   "rmax"; "rmin"; "exp"; "ln"; "rpower"; "fst"; "snd"; "iZR"; "q2R";
+   "sin"; "cos"; "tan"; "asin"; "acos"; "atan"; "sinh"; "cosh"; "tanh";
+   "qplus"; "qminus"; "qmult"; "qdiv"; "qopp"; "qinv";
+   "qle_bool"; "qlt_bool"; "qeq_bool"].
 
 Definition in_names (n : string) (ns : list string) : bool :=
   List.existsb (fun s => if string_dec n s then true else false) ns.

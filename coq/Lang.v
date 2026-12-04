@@ -394,7 +394,106 @@ Axiom prim_exp : float -> float.
 Axiom prim_ln : float -> float.
 Axiom prim_pow : float -> float -> float.
 
+(** The trigonometric and hyperbolic family, in exactly the same
+    honestly-scoped axiom category as [prim_exp]/[prim_ln]/[prim_pow]
+    above: [PrimFloat] has no primitive for any of them, and this file
+    claims nothing about their values beyond being functions of a
+    float. They exist as *one* [expr] constructor rather than nine,
+    [EFPrim1] below, because the family is open-ended and every member
+    has the identical shape -- one float in, one float out -- so a
+    constructor apiece would multiply six files' worth of cases by
+    nine for no expressive gain. The name is checked against
+    [is_prim1_name] by [expr_idents_valid], so an unrecognized name
+    can never reach the printer. *)
+Axiom prim_sin : float -> float.
+Axiom prim_cos : float -> float.
+Axiom prim_tan : float -> float.
+Axiom prim_asin : float -> float.
+Axiom prim_acos : float -> float.
+Axiom prim_atan : float -> float.
+Axiom prim_sinh : float -> float.
+Axiom prim_cosh : float -> float.
+Axiom prim_tanh : float -> float.
+
 Definition var := string.
+
+(** * Rationals
+
+    [QArith]'s [Q] is a record of a [Z] numerator and a [positive]
+    denominator, and its operations extract as ordinary recursive
+    functions over Coq's binary [positive] encoding -- correct, but
+    absurd to run in Python. They are therefore treated as intrinsics
+    (the same move this project already makes for [Z.add] and
+    friends): the extracted bodies are ignored and the *names* are
+    recognized, with the semantics below standing in for them.
+
+    A rational is represented as an ordinary [VPair (VZ n) (VZ d)] --
+    no new [value] constructor, so none of the positional-pattern
+    ripple a new value shape costs. It renders in Python as a plain
+    2-tuple, which the consumer can hand to [fractions.Fraction].
+
+    Results are *not* reduced to lowest terms, exactly as [QArith]'s
+    own [Qplus]/[Qmult] do not reduce: they are the same unreduced
+    numerator and denominator Coq computes, so a check against the
+    real Gallina function matches on the nose rather than up to
+    [Qeq]. The representation invariant is the one [Q] enforces in its
+    type, [d > 0]; [qop_apply] preserves it (it normalizes the sign on
+    division, as [Qinv] does) and the comparisons are the usual
+    cross-multiplications, which are valid under it. *)
+Inductive qresult : Type := QNum (n d : Z) | QBool (b : bool).
+
+Definition is_qop_name (op : var) : bool :=
+  existsb (fun s => if string_dec op s then true else false)
+    ["qadd"; "qsub"; "qmul"; "qdiv"; "qle"; "qlt"; "qeq"]%list.
+
+Definition is_qun_name (op : var) : bool :=
+  existsb (fun s => if string_dec op s then true else false) ["qopp"; "qinv"]%list.
+
+Definition qop_apply (op : var) (n1 d1 n2 d2 : Z) : option qresult :=
+  if string_dec op "qadd" then Some (QNum (n1 * d2 + n2 * d1) (d1 * d2))
+  else if string_dec op "qsub" then Some (QNum (n1 * d2 - n2 * d1) (d1 * d2))
+  else if string_dec op "qmul" then Some (QNum (n1 * n2) (d1 * d2))
+  else if string_dec op "qdiv" then
+    (* [Qdiv x y] is [Qmult x (Qinv y)], and [Qinv] sends a zero
+       numerator to [0#1] rather than being undefined -- so division
+       by zero yields zero here too, matching QArith exactly rather
+       than getting stuck. *)
+    (if Z.eqb n2 0 then Some (QNum 0 d1)
+     else if Z.ltb n2 0 then Some (QNum (- (n1 * d2)) (- (d1 * n2)))
+     else Some (QNum (n1 * d2) (d1 * n2)))
+  else if string_dec op "qle" then Some (QBool (Z.leb (n1 * d2) (n2 * d1)))
+  else if string_dec op "qlt" then Some (QBool (Z.ltb (n1 * d2) (n2 * d1)))
+  else if string_dec op "qeq" then Some (QBool (Z.eqb (n1 * d2) (n2 * d1)))
+  else None.
+
+Definition qun_apply (op : var) (n d : Z) : option qresult :=
+  if string_dec op "qopp" then Some (QNum (- n) d)
+  else if string_dec op "qinv" then
+    (if Z.eqb n 0 then Some (QNum 0 1)
+     else if Z.ltb n 0 then Some (QNum (- d) (- n))
+     else Some (QNum d n))
+  else None.
+
+(** The names [EFPrim1] accepts. Deliberately the same spelling Coq's
+    own extraction emits for these functions (confirmed by probe:
+    [sin], [cos], [tan], [atan], [cosh], ... unqualified) *and* the
+    same spelling Python's [math] module uses, so neither side needs a
+    translation table. *)
+Definition is_prim1_name (fn : var) : bool :=
+  existsb (fun s => if string_dec fn s then true else false)
+    ["sin"; "cos"; "tan"; "asin"; "acos"; "atan"; "sinh"; "cosh"; "tanh"]%list.
+
+Definition prim1_apply (fn : var) (f : float) : option float :=
+  if string_dec fn "sin" then Some (prim_sin f)
+  else if string_dec fn "cos" then Some (prim_cos f)
+  else if string_dec fn "tan" then Some (prim_tan f)
+  else if string_dec fn "asin" then Some (prim_asin f)
+  else if string_dec fn "acos" then Some (prim_acos f)
+  else if string_dec fn "atan" then Some (prim_atan f)
+  else if string_dec fn "sinh" then Some (prim_sinh f)
+  else if string_dec fn "cosh" then Some (prim_cosh f)
+  else if string_dec fn "tanh" then Some (prim_tanh f)
+  else None.
 
 Inductive expr : Type :=
   | EConst (z : Z)
@@ -461,7 +560,10 @@ Inductive expr : Type :=
   | EArrLen (arr : expr)
   | EArrSlice (arr lo hi : expr)
   | EArrConcat (a b : expr)
-  | EArrMap (x : var) (body arr : expr).
+  | EArrMap (x : var) (body arr : expr)
+  | EFPrim1 (fn : var) (e : expr)
+  | EQOp (op : var) (e1 e2 : expr)
+  | EQUn (op : var) (e : expr).
 
 (** A value is now possibly a function: [VClosure self param body cenv]
     is [fun param => body] (or, if [self = Some f], the same but with
@@ -495,6 +597,30 @@ Inductive value : Type :=
     source and target side (see PyLang.v) -- for this subset, "the state of
     a running Python interpreter" and "the state of evaluating a Gallina
     term" are both honestly just "a mapping from names to values". *)
+(** A [value] read as a rational, and the two intrinsic applications
+    lifted to values -- shared with PyLang.v's mirror so both sides
+    compute the identical arithmetic. *)
+Definition as_rat (v : value) : option (Z * Z) :=
+  match v with
+  | VPair (VZ n) (VZ d) => Some (n, d)
+  | _ => None
+  end.
+
+Definition qresult_value (r : qresult) : value :=
+  match r with QNum n d => VPair (VZ n) (VZ d) | QBool b => VBool b end.
+
+Definition qop_values (op : var) (v1 v2 : value) : option value :=
+  match as_rat v1, as_rat v2 with
+  | Some (n1, d1), Some (n2, d2) => option_map qresult_value (qop_apply op n1 d1 n2 d2)
+  | _, _ => None
+  end.
+
+Definition qun_values (op : var) (v : value) : option value :=
+  match as_rat v with
+  | Some (n, d) => option_map qresult_value (qun_apply op n d)
+  | None => None
+  end.
+
 Definition env := list (var * value).
 
 Fixpoint lookup (rho : env) (x : var) : option value :=
@@ -939,6 +1065,21 @@ Fixpoint eval (fuel : nat) (rho : env) (e : expr) : option value :=
       | Some (VArray vs), Some (VArray ws) => Some (VArray (vs ++ ws))
       | _, _ => None
       end
+  | EFPrim1 fn e1 =>
+      match eval fuel' rho e1 with
+      | Some (VFloat f) => option_map VFloat (prim1_apply fn f)
+      | _ => None
+      end
+  | EQOp op e1 e2 =>
+      match eval fuel' rho e1, eval fuel' rho e2 with
+      | Some v1, Some v2 => qop_values op v1 v2
+      | _, _ => None
+      end
+  | EQUn op e1 =>
+      match eval fuel' rho e1 with
+      | Some v1 => qun_values op v1
+      | None => None
+      end
   | EArrMap x body arr =>
       match eval fuel' rho arr with
       | Some (VArray vs) =>
@@ -1108,4 +1249,9 @@ Fixpoint expr_idents_valid (is_valid_ident : var -> bool) (e : expr) : bool :=
   | EArrMap x body arr =>
       andb (is_valid_ident x)
         (andb (expr_idents_valid is_valid_ident body) (expr_idents_valid is_valid_ident arr))
+  | EFPrim1 fn e1 => andb (is_prim1_name fn) (expr_idents_valid is_valid_ident e1)
+  | EQOp op e1 e2 =>
+      andb (is_qop_name op)
+        (andb (expr_idents_valid is_valid_ident e1) (expr_idents_valid is_valid_ident e2))
+  | EQUn op e1 => andb (is_qun_name op) (expr_idents_valid is_valid_ident e1)
   end.

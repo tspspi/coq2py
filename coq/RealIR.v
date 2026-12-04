@@ -560,12 +560,48 @@ Qed.
     boundary is exactly "Coq's standard library means what it says it
     means" -- the same category of trust as the kernel itself, not a
     new assumption this file introduces. *)
+(** QArith's own extracted names, mapped onto [Lang.v]'s rational
+    operation tags. Confirmed by probe: [coqc] emits [qplus],
+    [qminus], [qmult], [qdiv], [qopp], [qinv], [qle_bool] unqualified,
+    and a literal as [Qmake] applied to a [Z] and a [positive]. The
+    extracted *bodies* are ignored, exactly as for [Z.add] and
+    friends: they are recursive binary-[positive] arithmetic, correct
+    but absurd to run in Python. *)
+Definition qop_of_name (fn : var) : option var :=
+  if string_dec fn "qplus" then Some "qadd"
+  else if string_dec fn "qminus" then Some "qsub"
+  else if string_dec fn "qmult" then Some "qmul"
+  else if string_dec fn "qdiv" then Some "qdiv"
+  else if string_dec fn "qle_bool" then Some "qle"
+  else if string_dec fn "qlt_bool" then Some "qlt"
+  else if string_dec fn "qeq_bool" then Some "qeq"
+  else None.
+
+Definition qun_of_name (fn : var) : option var :=
+  if string_dec fn "qopp" then Some "qopp"
+  else if string_dec fn "qinv" then Some "qinv"
+  else None.
+
 Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
   match re with
   | RRel name => lookup rho name
   | RZLit z => Some (VZ z)
   | RBoolLit b => Some (VBool b)
   | RApp1 fn arg =>
+      (** The rational operations are checked *before* the
+          value-shape dispatch below, not inside it. That is not a
+          style choice: the preservation proof reaches this case with
+          [fn] abstract (any rational name, not one literal), and a
+          branch nested inside the shape match would leave the other
+          shapes' arms irreducible. Checking the name first makes this
+          arm literally [eval]'s own [EQUn] case. *)
+      match qun_of_name fn with
+      | Some op =>
+          match real_eval rho arg with
+          | Some v1 => qun_values op v1
+          | None => None
+          end
+      | None =>
       match real_eval rho arg with
       | Some (VBool b) =>
           if string_dec fn "negb" then Some (VBool (negb b)) else None
@@ -580,10 +616,18 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
           else if string_dec fn "rinv" then Some (VFloat (PrimFloat.div 1%float f))
           else if string_dec fn "exp" then Some (VFloat (prim_exp f))
           else if string_dec fn "ln" then Some (VFloat (prim_ln f))
-          else None
+          else option_map VFloat (prim1_apply fn f)
       | _ => None
       end
+      end
   | RApp2 fn a1 a2 =>
+      match qop_of_name fn with
+      | Some op =>
+          match real_eval rho a1, real_eval rho a2 with
+          | Some v1, Some v2 => qop_values op v1 v2
+          | _, _ => None
+          end
+      | None =>
       match real_eval rho a1, real_eval rho a2 with
       | Some (VZ z1), Some (VZ z2) =>
           if string_dec fn "add" then Some (VZ (Z.add z1 z2))
@@ -609,6 +653,7 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
           else if string_dec fn "rpower" then Some (VFloat (prim_pow f1 f2))
           else None
       | _, _ => None
+      end
       end
   | RIfBool c t e =>
       match real_eval rho c with
@@ -750,7 +795,11 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
           else if string_dec fn "rinv" then Some (EFDiv (EFConst 1%float) e1)
           else if string_dec fn "exp" then Some (EFExp e1)
           else if string_dec fn "ln" then Some (EFLn e1)
-          else None
+          else if is_prim1_name fn then Some (EFPrim1 fn e1)
+          else match qun_of_name fn with
+               | Some op => Some (EQUn op e1)
+               | None => None
+               end
       | None => None
       end
   | RApp2 fn a1 a2 =>
@@ -771,7 +820,10 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
           else if string_dec fn "rmax" then Some (EFMax e1 e2)
           else if string_dec fn "rmin" then Some (EFMin e1 e2)
           else if string_dec fn "rpower" then Some (EFPow e1 e2)
-          else None
+          else match qop_of_name fn with
+               | Some op => Some (EQOp op e1 e2)
+               | None => None
+               end
       | _, _ => None
       end
   | RIfBool c t e =>
@@ -1004,6 +1056,30 @@ Qed.
     through a *separate* nested list induction" shape that blocked
     [real_eval]/[real_to_expr]/[real_expr_depth]'s own [RRecordN] cases
     above is accepted without complaint for [SELF]). *)
+(** The three intrinsic name families -- float primitives, unary
+    rational operations, binary rational operations -- are disjoint.
+    Obvious by inspection, but the preservation proof needs it as a
+    fact: once a branch keeps [fn] abstract (it is *any* name in one
+    family, not one literal), nothing else reduces the other families'
+    tests by computation. *)
+Lemma prim1_not_qun : forall fn, is_prim1_name fn = true -> qun_of_name fn = None.
+Proof.
+  intros fn H. unfold is_prim1_name in H.
+  apply existsb_exists in H as [s0 [Hin Heq]].
+  destruct (string_dec fn s0) as [->|_]; [| discriminate].
+  simpl in Hin.
+  repeat (destruct Hin as [Hs|Hin]; [subst s0; reflexivity |]).
+  contradiction.
+Qed.
+
+Lemma qun_prim1_none : forall fn op f, qun_of_name fn = Some op -> prim1_apply fn f = None.
+Proof.
+  intros fn op f H. unfold qun_of_name in H.
+  destruct (string_dec fn "qopp") as [->|_]; [reflexivity|].
+  destruct (string_dec fn "qinv") as [->|_]; [reflexivity|].
+  discriminate.
+Qed.
+
 Theorem real_to_expr_preserves_semantics :
   forall re e, real_to_expr re = Some e ->
     forall fuel rho, (real_expr_depth re < fuel)%nat ->
@@ -1062,6 +1138,23 @@ Proof.
       [inversion Htrans; subst; simpl; rewrite IH1;
        destruct (real_eval rho re) as [[z|b|p1 p2|f|s pr bd ce|vs|rk1 rv1 rk2 rv2|cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|fnv|cga cgb cgc| |sov|av]|];
        reflexivity|].
+    (* Unlike every branch above, this one keeps [fn] abstract (it is
+       *any* primitive name, not one literal), so the earlier
+       [string_dec fn <lit>] tests do not reduce by computation the
+       way they do once [subst] has replaced [fn] by a literal. They
+       are discharged instead from the [Hne1..Hne9] inequalities the
+       preceding destructs already produced. *)
+    destruct (is_prim1_name fn) eqn:Hp1;
+      [inversion Htrans; subst; simpl;
+       rewrite (prim1_not_qun fn Hp1); rewrite IH1;
+       destruct (real_eval rho re) as [[z|b|p1 p2|f|s pr bd ce|vs|rk1 rv1 rk2 rv2|cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|fnv|cga cgb cgc| |sov|av]|];
+       repeat (match goal with
+               | |- context [string_dec fn ?lit] => destruct (string_dec fn lit); [contradiction|]
+               end);
+       reflexivity|].
+    destruct (qun_of_name fn) as [op|] eqn:Hq;
+      [inversion Htrans; subst; simpl; rewrite Hq, IH1;
+       destruct (real_eval rho re) as [v1|]; reflexivity|].
     discriminate.
   - (* RApp2 *)
     destruct (real_to_expr re1) as [e1|] eqn:Hre1; [|destruct (real_to_expr re2); discriminate].
@@ -1147,6 +1240,10 @@ Proof.
        destruct (real_eval rho re1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|fnv1|cg1a cg1b cg1c| |sov1|av1]|];
        destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
        reflexivity|].
+    destruct (qop_of_name fn) as [op|] eqn:Hq;
+      [inversion Htrans; subst; simpl; rewrite Hq, IH1, IH2;
+       destruct (real_eval rho re1) as [v1|]; [|reflexivity];
+       destruct (real_eval rho re2) as [v2|]; reflexivity|].
     discriminate.
   - (* RIfBool *)
     destruct (real_to_expr re1) as [ec|] eqn:Hrec; [|discriminate].
@@ -1471,7 +1568,17 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
           if string_dec fn "negb" then Some (ENot e1)
           else if string_dec fn "fst" then Some (EFst e1)
           else if string_dec fn "snd" then Some (ESnd e1)
-          else None
+          else if string_dec fn "ropp" then Some (EFOpp e1)
+          else if string_dec fn "rabs" then Some (EFAbs e1)
+          else if string_dec fn "sqrt" then Some (EFSqrt e1)
+          else if string_dec fn "rinv" then Some (EFDiv (EFConst 1%float) e1)
+          else if string_dec fn "exp" then Some (EFExp e1)
+          else if string_dec fn "ln" then Some (EFLn e1)
+          else if is_prim1_name fn then Some (EFPrim1 fn e1)
+          else match qun_of_name fn with
+               | Some op => Some (EQUn op e1)
+               | None => None
+               end
       | None => None
       end
   | RApp2 fn a1 a2 =>
@@ -1485,7 +1592,17 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
           else if string_dec fn "leb" then Some (ELe e1 e2)
           else if string_dec fn "andb" then Some (EAnd e1 e2)
           else if string_dec fn "orb" then Some (EOr e1 e2)
-          else None
+          else if string_dec fn "rplus" then Some (EFAdd e1 e2)
+          else if string_dec fn "rmult" then Some (EFMul e1 e2)
+          else if string_dec fn "rminus" then Some (EFSub e1 e2)
+          else if string_dec fn "rdiv" then Some (EFDiv e1 e2)
+          else if string_dec fn "rmax" then Some (EFMax e1 e2)
+          else if string_dec fn "rmin" then Some (EFMin e1 e2)
+          else if string_dec fn "rpower" then Some (EFPow e1 e2)
+          else match qop_of_name fn with
+               | Some op => Some (EQOp op e1 e2)
+               | None => None
+               end
       | _, _ => None
       end
   | RIfBool c t e =>

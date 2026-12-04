@@ -104,6 +104,9 @@ Fixpoint translate (e : expr) : pyexpr :=
   | EArrSlice arr lo hi => PArrSlice (translate arr) (translate lo) (translate hi)
   | EArrConcat a b => PArrConcat (translate a) (translate b)
   | EArrMap x body arr => PArrMap x (translate body) (translate arr)
+  | EFPrim1 fn e1 => PFPrim1 fn (translate e1)
+  | EQOp op e1 e2 => PQOp op (translate e1) (translate e2)
+  | EQUn op e1 => PQUn op (translate e1)
   end.
 
 (** [VClosure] embeds a captured [env], so translating a closure needs to
@@ -431,6 +434,37 @@ Proof.
   - reflexivity.
 Qed.
 
+(** Reading a value as a rational commutes with translating it: the
+    only shape [as_rat] accepts is a pair of integers, and
+    [value_to_pyvalue] maps that to the only shape [pas_rat] accepts.
+    Every other shape is [None] on both sides. *)
+Lemma as_rat_translate : forall v, pas_rat (value_to_pyvalue v) = as_rat v.
+Proof.
+  intro v. destruct v as [za|ba|pa1 pa2|fa|sa pra bda cea|vsa|rka1 rva1 rka2 rva2|cfa1 cpa1 cba1 cfa2 cpa2 cba2 ccea cwa|iva1|iva2|isva|rna|cgaa cgab cgac| |sova|ava]; try reflexivity.
+  destruct pa1 as [zb|bb|pb1 pb2|fb|sb prb bdb ceb|vsb|rkb1 rvb1 rkb2 rvb2|cfb1 cpb1 cbb1 cfb2 cpb2 cbb2 cceb cwb|ivb1|ivb2|isvb|rnb|cgba cgbb cgbc| |sovb|avb]; try reflexivity.
+  destruct pa2; reflexivity.
+Qed.
+
+Lemma qop_values_translate : forall op v1 v2,
+  pqop_values op (value_to_pyvalue v1) (value_to_pyvalue v2)
+  = option_map value_to_pyvalue (qop_values op v1 v2).
+Proof.
+  intros op v1 v2. unfold pqop_values, qop_values.
+  rewrite !as_rat_translate.
+  destruct (as_rat v1) as [[n1 d1]|]; [| reflexivity].
+  destruct (as_rat v2) as [[n2 d2]|]; [| reflexivity].
+  destruct (qop_apply op n1 d1 n2 d2) as [[n d|b]|]; reflexivity.
+Qed.
+
+Lemma qun_values_translate : forall op v,
+  pqun_values op (value_to_pyvalue v) = option_map value_to_pyvalue (qun_values op v).
+Proof.
+  intros op v. unfold pqun_values, qun_values.
+  rewrite as_rat_translate.
+  destruct (as_rat v) as [[n d]|]; [| reflexivity].
+  destruct (qun_apply op n d) as [[n0 d0|b]|]; reflexivity.
+Qed.
+
 Lemma map_slice_list : forall (A B : Type) (f : A -> B) (lo hi : Z) (l : list A),
   map f (slice_list lo hi l) = slice_list lo hi (map f l).
 Proof.
@@ -606,7 +640,10 @@ Proof.
       | arr                         (* EArrLen *)
       | arr lo hi                   (* EArrSlice *)
       | a b                         (* EArrConcat *)
-      | x body arr ];               (* EArrMap *)
+      | x body arr                  (* EArrMap *)
+      | fn e1                       (* EFPrim1 *)
+      | op e1 e2                    (* EQOp *)
+      | op e1 ];                    (* EQUn *)
     simpl.
     + (* EConst *) reflexivity.
     + (* EBool *) reflexivity.
@@ -876,4 +913,14 @@ Proof.
                        | _, _ => None
                        end
                    end) vs) as [vs0|]; reflexivity.
+    + (* EFPrim1 *) rewrite (IHfuel e1 rho).
+      destruct (eval fuel' rho e1) as [v1|]; try reflexivity; destruct v1; try reflexivity.
+      simpl. destruct (prim1_apply fn f); reflexivity.
+    + (* EQOp *) rewrite (IHfuel e1 rho), (IHfuel e2 rho).
+      destruct (eval fuel' rho e1) as [v1|]; [| reflexivity].
+      destruct (eval fuel' rho e2) as [v2|]; [| reflexivity].
+      simpl. apply qop_values_translate.
+    + (* EQUn *) rewrite (IHfuel e1 rho).
+      destruct (eval fuel' rho e1) as [v1|]; [| reflexivity].
+      simpl. apply qun_values_translate.
 Qed.

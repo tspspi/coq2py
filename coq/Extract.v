@@ -83,6 +83,15 @@ Extraction Language OCaml.
 Extract Constant prim_exp => "(fun x -> Float64.of_float (Stdlib.exp (Float64.to_float x)))".
 Extract Constant prim_ln => "(fun x -> Float64.of_float (Stdlib.log (Float64.to_float x)))".
 Extract Constant prim_pow => "(fun x y -> Float64.of_float (Float64.to_float x ** Float64.to_float y))".
+Extract Constant prim_sin => "(fun x -> Float64.of_float (Stdlib.sin (Float64.to_float x)))".
+Extract Constant prim_cos => "(fun x -> Float64.of_float (Stdlib.cos (Float64.to_float x)))".
+Extract Constant prim_tan => "(fun x -> Float64.of_float (Stdlib.tan (Float64.to_float x)))".
+Extract Constant prim_asin => "(fun x -> Float64.of_float (Stdlib.asin (Float64.to_float x)))".
+Extract Constant prim_acos => "(fun x -> Float64.of_float (Stdlib.acos (Float64.to_float x)))".
+Extract Constant prim_atan => "(fun x -> Float64.of_float (Stdlib.atan (Float64.to_float x)))".
+Extract Constant prim_sinh => "(fun x -> Float64.of_float (Stdlib.sinh (Float64.to_float x)))".
+Extract Constant prim_cosh => "(fun x -> Float64.of_float (Stdlib.cosh (Float64.to_float x)))".
+Extract Constant prim_tanh => "(fun x -> Float64.of_float (Stdlib.tanh (Float64.to_float x)))".
 
 (** [RealJson.v] (this project's new real-[coqc]-JSON ingestion parser,
     see that file's header) exposed a genuine performance problem in

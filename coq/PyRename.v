@@ -475,6 +475,14 @@ Fixpoint rename_pyexpr (env : list (var * var)) (n : nat) (e : pyexpr) {struct e
       let '(a', n1) := rename_pyexpr env n a in
       let '(b', n2) := rename_pyexpr env n1 b in
       (PArrConcat a' b', n2)
+  | PFPrim1 fn e1 =>
+      let '(e1', n1) := rename_pyexpr env n e1 in (PFPrim1 fn e1', n1)
+  | PQOp op e1 e2 =>
+      let '(e1', n1) := rename_pyexpr env n e1 in
+      let '(e2', n2) := rename_pyexpr env n1 e2 in
+      (PQOp op e1' e2', n2)
+  | PQUn op e1 =>
+      let '(e1', n1) := rename_pyexpr env n e1 in (PQUn op e1', n1)
   | PArrMap x body arr =>
       let '(arr', n1) := rename_pyexpr env n arr in
       let y := fresh_name n1 in
@@ -537,6 +545,9 @@ Fixpoint pyexpr_size (e : pyexpr) : nat :=
   | PArrSlice arr lo hi => S (pyexpr_size arr + pyexpr_size lo + pyexpr_size hi)
   | PArrConcat a b => S (pyexpr_size a + pyexpr_size b)
   | PArrMap _ body arr => S (pyexpr_size body + pyexpr_size arr)
+  | PFPrim1 _ e1 => S (pyexpr_size e1)
+  | PQOp _ e1 e2 => S (pyexpr_size e1 + pyexpr_size e2)
+  | PQUn _ e1 => S (pyexpr_size e1)
   end.
 
 Lemma pyexpr_size_in_fields :
@@ -629,6 +640,9 @@ Fixpoint pyexpr_recgroup_ok (e : pyexpr) : Prop :=
   | PArrSlice arr lo hi => pyexpr_recgroup_ok arr /\ pyexpr_recgroup_ok lo /\ pyexpr_recgroup_ok hi
   | PArrConcat a b => pyexpr_recgroup_ok a /\ pyexpr_recgroup_ok b
   | PArrMap _ body arr => pyexpr_recgroup_ok body /\ pyexpr_recgroup_ok arr
+  | PFPrim1 _ e1 => pyexpr_recgroup_ok e1
+  | PQOp _ e1 e2 => pyexpr_recgroup_ok e1 /\ pyexpr_recgroup_ok e2
+  | PQUn _ e1 => pyexpr_recgroup_ok e1
   end.
 
 Lemma rename_pyexpr_monotone : forall e env n, n <= snd (rename_pyexpr env n e).
@@ -644,7 +658,8 @@ Proof.
       | scrutinee nilcase hd tl conscase | k1 e1 k2 e2 | name e1 | e1 | e1
       | scrutinee x1 case1 x2 case2 | s | e1 e2 | e1 e2 | fields | name e1 | fns
       | | e1 | scrutinee nonecase x somecase
-      | es | arr idx | arr idx val | x y body a b | arr | arr lo hi | a b | x body arr ];
+      | es | arr idx | arr idx val | x y body a b | arr | arr lo hi | a b | x body arr
+      | fn e1 | op e1 e2 | op e1 ];
       simpl in Hsz; simpl;
       try (
         repeat match goal with
@@ -1353,6 +1368,43 @@ Proof.
   intros vs vs' H. induction H as [| v v' rest rest' Hv Hrest IH]; simpl; [reflexivity | rewrite IH; reflexivity].
 Qed.
 
+(** Reading a renamed value as a rational: [value_corr] relates
+    [PVPair]/[PVZ] only to themselves, so the two sides agree. *)
+Lemma pas_rat_corr : forall v v', value_corr v v' -> pas_rat v = pas_rat v'.
+Proof.
+  intros v v' H. destruct H; try reflexivity.
+  match goal with
+  | Ha : value_corr ?a ?a', Hb : value_corr ?b ?b' |- _ =>
+      destruct Ha; try reflexivity; destruct Hb; reflexivity
+  end.
+Qed.
+
+Lemma pqop_values_corr : forall op v1 v1' v2 v2',
+  value_corr v1 v1' -> value_corr v2 v2' ->
+  pyval_opt_corr (pqop_values op v1 v2) (pqop_values op v1' v2').
+Proof.
+  intros op v1 v1' v2 v2' H1 H2. unfold pqop_values.
+  rewrite (pas_rat_corr _ _ H1), (pas_rat_corr _ _ H2).
+  destruct (pas_rat v1') as [[n1 d1]|]; [| exact I].
+  destruct (pas_rat v2') as [[n2 d2]|]; [| exact I].
+  destruct (qop_apply op n1 d1 n2 d2) as [[n d|b]|]; simpl;
+    [ eexists; split; [reflexivity | constructor; constructor]
+    | eexists; split; [reflexivity | constructor]
+    | exact I ].
+Qed.
+
+Lemma pqun_values_corr : forall op v v',
+  value_corr v v' -> pyval_opt_corr (pqun_values op v) (pqun_values op v').
+Proof.
+  intros op v v' H. unfold pqun_values.
+  rewrite (pas_rat_corr _ _ H).
+  destruct (pas_rat v') as [[n d]|]; [| exact I].
+  destruct (qun_apply op n d) as [[n0 d0|b]|]; simpl;
+    [ eexists; split; [reflexivity | constructor; constructor]
+    | eexists; split; [reflexivity | constructor]
+    | exact I ].
+Qed.
+
 Lemma Forall2_value_corr_slice : forall vs vs' (lo hi : Z),
   Forall2 value_corr vs vs' -> Forall2 value_corr (slice_list lo hi vs) (slice_list lo hi vs').
 Proof.
@@ -1495,7 +1547,8 @@ Proof.
       | scrutinee nilcase hd tl conscase | k1 e1 k2 e2 | name e1 | e1 | e1
       | scrutinee x1 case1 x2 case2 | s | e1 e2 | e1 e2 | fields | name e1 | fns
       | | e1 | scrutinee nonecase x somecase
-      | es | arr idx | arr idx val | x y body a b | arr | arr lo hi | a b | x body arr ].
+      | es | arr idx | arr idx val | x y body a b | arr | arr lo hi | a b | x body arr
+      | fn e1 | op e1 e2 | op e1 ].
     all: simpl in Hok.
     + (* PConst *) simpl. eexists; split; [reflexivity | constructor].
     + (* PBool *) simpl. eexists; split; [reflexivity | constructor].
@@ -2845,4 +2898,36 @@ Proof.
       destruct HA2 as [vs1' [Evs Hvs1]].
       rewrite Evs.
       simpl. eexists; split; [reflexivity | constructor; exact Hvs1].
+    + (* PFPrim1 *) rename Hok into Hok1. simpl;
+      destruct (rename_pyexpr env n e1) as [e1' n1] eqn:R1;
+      simpl;
+      destruct (peval fuel' rho e1) as [v1|] eqn:E1; [| exact I];
+      pose proof (IHfuel' e1 env n rho rho' Hok1 Henv) as H1;
+      rewrite E1, R1 in H1; simpl in H1; destruct H1 as [v1' [E1' Hv1]];
+      rewrite E1';
+      destruct v1; simpl in Hv1 |- *; try exact I; inversion Hv1; subst.
+      simpl. destruct (prim1_apply fn f); simpl;
+        [eexists; split; [reflexivity | constructor] | exact I].
+    + (* PQOp *) destruct Hok as [Hok1 Hok2]. simpl;
+      destruct (rename_pyexpr env n e1) as [e1' n1] eqn:R1;
+      destruct (rename_pyexpr env n1 e2) as [e2' n2] eqn:R2;
+      simpl;
+      destruct (peval fuel' rho e1) as [v1|] eqn:E1; [| exact I];
+      pose proof (IHfuel' e1 env n rho rho' Hok1 Henv) as H1;
+      rewrite E1, R1 in H1; simpl in H1; destruct H1 as [v1' [E1' Hv1]];
+      rewrite E1';
+      destruct (peval fuel' rho e2) as [v2|] eqn:E2; [| exact I];
+      assert (Hn1 : n <= n1) by (pose proof (rename_pyexpr_monotone e1 env n) as Hm; rewrite R1 in Hm; exact Hm);
+      pose proof (IHfuel' e2 env n1 rho rho' Hok2 (env_corr_weaken n n1 env rho rho' Hn1 Henv)) as H2;
+      rewrite E2, R2 in H2; simpl in H2; destruct H2 as [v2' [E2' Hv2]];
+      rewrite E2'.
+      apply pqop_values_corr; assumption.
+    + (* PQUn *) rename Hok into Hok1. simpl;
+      destruct (rename_pyexpr env n e1) as [e1' n1] eqn:R1;
+      simpl;
+      destruct (peval fuel' rho e1) as [v1|] eqn:E1; [| exact I];
+      pose proof (IHfuel' e1 env n rho rho' Hok1 Henv) as H1;
+      rewrite E1, R1 in H1; simpl in H1; destruct H1 as [v1' [E1' Hv1]];
+      rewrite E1'.
+      apply pqun_values_corr; assumption.
 Qed.
