@@ -2113,6 +2113,42 @@ the generic `jvalue` parser as a single index-walking pass, which is
 the same category of move `take_while`/`expect`/`parse_qtext` already
 got, one level up. Recorded here rather than attempted so far.
 
+## Downstream build feedback, and what it caught
+
+A theory project ran the pilot against this repo and logged two things
+back. Both were real, and one of them could not have been found here.
+
+**HEAD did not build against Coq 8.20.1.** `driver/main.ml` links
+against `Coq2py_core.rfgd_fns` and `rmd_fns`, which were missing from
+the generated interface. Extraction unboxes a one-constructor,
+one-field record, and whether it still emits the projection alongside
+is version-dependent: 8.18.0 (this dev machine) does, 8.20.1 does not,
+so the breakage was invisible locally. The multi-field records extract
+as OCaml records, and the driver read those as fields, which was a
+second way of depending on whichever representation extraction chose.
+Fixed by naming all five accessors as extraction roots and having the
+driver call them as plain functions. Not verified against 8.20.1
+directly, which is not installed here.
+
+**Destructuring `let` bound only one name.** Five of their twenty-one
+definitions were rejected, diagnosed downstream as "wide tuple
+literals / destructuring-lets of arity >= 3". Probing the exact shapes
+refined that: a wide tuple *literal* in result position already
+worked, and the real limit was narrower and worse -- `RProjLet` came
+from the multi-method-class work, where a method projection binds
+exactly one field, so *any* multi-binder pattern failed, including a
+two-wide `let '(p, q) := st in ...`. Several bound fields now become
+nested `RProjLet`s over the same scrutinee, which is what the `let`
+means. The scrutinee is re-evaluated once per bound field: free in
+every observed case, since it is a variable, and harmless in general
+because evaluation here is pure and deterministic. An all-underscore
+pattern is still rejected, deliberately -- dropping the match outright
+would succeed where the original is stuck on a wrong-shaped scrutinee.
+
+The general lesson is worth keeping: a recognizer feature built for one
+construct carried that construct's incidental assumptions into every
+other construct that reuses it, and only a different consumer found it.
+
 ## Ingestion performance: two more O(n^2) spots, both outside the parser
 
 The entry above recorded megabyte-scale `R` modules as still slow and

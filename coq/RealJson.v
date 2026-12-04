@@ -1683,6 +1683,27 @@ Fixpoint find_record_field_name (idx : nat) (js : list jvalue) : option (string 
   | _ => None
   end.
 
+(** [find_record_field_name]'s N-binder sibling: every non-["_"] entry
+    in a [pat:constructor]'s [argnames], with its position and whether
+    it is the pattern's last field. A real destructuring [let
+    '(a, b, c) := t in ...] binds *several* fields at once, which the
+    single-field version above cannot describe at all -- it demands
+    exactly one non-["_"] name -- so even a two-wide [let '(p, q) :=
+    st in ...] was unrecognized. Confirmed by probe against the exact
+    shapes a downstream project reported rejected. *)
+Fixpoint find_record_fields (idx : nat) (js : list jvalue) : option (list (string * nat * bool)) :=
+  match js with
+  | [] => Some []
+  | JString y :: rest =>
+      match find_record_fields (S idx) rest with
+      | Some binds =>
+          if string_dec y "_" then Some binds
+          else Some ((y, idx, match rest with [] => true | _ => false end) :: binds)
+      | None => None
+      end
+  | _ => None
+  end.
+
 Definition is_rel_named (bodyj : jvalue) (x : string) : bool :=
   match bodyj with
   | JObject fs =>
@@ -2019,13 +2040,31 @@ with real_case_of_json (self : option var) (siblings : list var) (types : list (
               | Some (JObject patfs), Some bodyj =>
                   match jfield patfs "argnames" with
                   | Some (JArray args) =>
-                      match find_record_field_name 0 args with
-                      | Some (x, nskip, last) =>
+                      (** Several bound fields become nested
+                          [RProjLet]s over the same scrutinee, which
+                          is exactly what the [let] means. The
+                          scrutinee is therefore re-evaluated once per
+                          bound field; that is free in every case
+                          observed (it is a variable), and harmless in
+                          general since evaluation here is pure and
+                          deterministic, so the value cannot differ.
+                          An all-["_"] pattern binds nothing and is
+                          *not* accepted: dropping the match outright
+                          would succeed where the original is stuck on
+                          a wrong-shaped scrutinee. *)
+                      match find_record_fields 0 args with
+                      | Some (bind1 :: binds) =>
                           match real_expr_of_json self siblings types fuel' bodyj with
-                          | Some b => Some (RProjLet nskip last x scrutinee b)
+                          | Some b =>
+                              Some (fold_right
+                                      (fun nb acc =>
+                                         match nb with
+                                         | (x, nskip, last) => RProjLet nskip last x scrutinee acc
+                                         end)
+                                      b (bind1 :: binds))
                           | None => None
                           end
-                      | None => None
+                      | _ => None
                       end
                   | _ => None
                   end
