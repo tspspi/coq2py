@@ -38,6 +38,8 @@ let usage () =
   Printf.eprintf
     "usage: coq2py <function-name> <param1,param2,...> < input.json\n\
     \       coq2py --real <function-name> < module.json\n\
+    \       coq2py --batch --module <module.json> --out <dir> \
+     [--commit <hash>] [--date <YYYY-MM-DD>] [--check] <target>...\n\
      \n\
      First form: reads a JSON-encoded expr (see coq/Json.v for the\n\
      restricted grammar; examples/Kinematics.v shows how to produce\n\
@@ -61,21 +63,37 @@ let usage () =
 let apply_params (e : Coq2py_core.expr) (params : string list) : Coq2py_core.expr =
   List.fold_left (fun acc p -> Coq2py_core.EApp (acc, Coq2py_core.EVar p)) e params
 
-(* The four recognized real-declaration shapes, tried in order; each
+(* A module parsed once. [prepare_module] does the per-module work
+   (parse, type table, constant table) that every declaration-shape
+   attempt below used to redo from the raw bytes, and [prepare_linked]
+   the linker's extra share of it. The linked form is [lazy] because
+   the four simpler shapes are tried first and usually win, and
+   building it walks every member of the module. *)
+type prepared = {
+  pm : Coq2py_core.prepared_module;
+  pl : Coq2py_core.prepared_linked Lazy.t;
+}
+
+let prepare (module_json : string) : prepared option =
+  match Coq2py_core.prepare_module module_json with
+  | None -> None
+  | Some pm -> Some { pm; pl = lazy (Coq2py_core.prepare_linked pm) }
+
+(* The five recognized real-declaration shapes, tried in order; each
    returns the (parameter names, fully-applied body expr) py_function
    needs, or None if this module/name doesn't match that shape. *)
-let try_real_decl (module_json : string) (target : string) :
+let try_real_decl (p : prepared) (target : string) :
     (string list * Coq2py_core.expr) option =
-  match Coq2py_core.real_decl_of_module_json module_json target with
+  match Coq2py_core.real_decl_of_prepared p.pm target with
   | Some rd ->
       (match Coq2py_core.real_decl_to_expr rd with
        | Some e -> Some (rd.Coq2py_core.rd_argnames, e)
        | None -> None)
   | None -> None
 
-let try_real_fix_decl (module_json : string) (target : string) :
+let try_real_fix_decl (p : prepared) (target : string) :
     (string list * Coq2py_core.expr) option =
-  match Coq2py_core.real_fix_decl_of_module_json module_json target with
+  match Coq2py_core.real_fix_decl_of_prepared p.pm target with
   | Some rfd ->
       (match Coq2py_core.real_fix_decl_to_expr rfd with
        | Some e ->
@@ -84,9 +102,9 @@ let try_real_fix_decl (module_json : string) (target : string) :
        | None -> None)
   | None -> None
 
-let try_real_fix_decl_multi (module_json : string) (target : string) :
+let try_real_fix_decl_multi (p : prepared) (target : string) :
     (string list * Coq2py_core.expr) option =
-  match Coq2py_core.real_fix_decl_multi_of_module_json module_json target with
+  match Coq2py_core.real_fix_decl_multi_of_prepared p.pm target with
   | Some rfdm ->
       (match Coq2py_core.real_fix_decl_multi_to_expr rfdm with
        | Some e ->
@@ -95,9 +113,9 @@ let try_real_fix_decl_multi (module_json : string) (target : string) :
        | None -> None)
   | None -> None
 
-let try_real_fix_group_decl (module_json : string) (target : string) :
+let try_real_fix_group_decl (p : prepared) (target : string) :
     (string list * Coq2py_core.expr) option =
-  match Coq2py_core.real_fix_group_decl_of_module_json module_json target with
+  match Coq2py_core.real_fix_group_decl_of_prepared p.pm target with
   | Some rfgd ->
       (match Coq2py_core.real_fix_group_decl_to_expr rfgd with
        | Some group_e ->
@@ -120,9 +138,9 @@ let try_real_fix_group_decl (module_json : string) (target : string) :
    may take any number of parameters. Tried last, so every declaration
    the four shapes above already recognized keeps producing exactly the
    output it always did. *)
-let try_real_module_decl (module_json : string) (target : string) :
+let try_real_module_decl (p : prepared) (target : string) :
     (string list * Coq2py_core.expr) option =
-  match Coq2py_core.real_module_decl_of_module_json module_json target with
+  match Coq2py_core.real_module_decl_of_prepared (Lazy.force p.pl) target with
   | Some rmd ->
       (match Coq2py_core.real_module_decl_to_expr rmd with
        | Some group_e ->
@@ -135,25 +153,34 @@ let try_real_module_decl (module_json : string) (target : string) :
        | None -> None)
   | None -> None
 
-let run_real (target : string) (module_json : string) : unit =
+let resolve (p : prepared) (target : string) :
+    (string list * Coq2py_core.expr) option =
   let attempts =
     [ try_real_decl; try_real_fix_decl; try_real_fix_decl_multi;
       try_real_fix_group_decl; try_real_module_decl ]
   in
-  match
-    List.fold_left
-      (fun acc f -> match acc with Some _ -> acc | None -> f module_json target)
-      None attempts
-  with
+  List.fold_left
+    (fun acc f -> match acc with Some _ -> acc | None -> f p target)
+    None attempts
+
+let render (target : string) (params : string list) (applied : Coq2py_core.expr) : string =
+  Coq2py_core.py_function target params (Coq2py_core.translate applied)
+
+let not_recognized (target : string) =
+  Printf.eprintf
+    "coq2py: %S was not found, or is not in the recognized Coq subset \
+     (see docs/roadmap.md)\n"
+    target
+
+let run_real (target : string) (module_json : string) : unit =
+  match prepare module_json with
   | None ->
-      Printf.eprintf
-        "coq2py: %S was not found, or is not in the recognized Coq subset \
-         (see docs/roadmap.md)\n"
-        target;
+      Printf.eprintf "coq2py: could not parse input as a coqc JSON module\n";
       exit 1
-  | Some (params, applied) ->
-      let py_ast = Coq2py_core.translate applied in
-      print_string (Coq2py_core.py_function target params py_ast)
+  | Some p ->
+      (match resolve p target with
+       | None -> not_recognized target; exit 1
+       | Some (params, applied) -> print_string (render target params applied))
 
 let run_plain (name : string) (params : string list) (input : string) : unit =
   match Coq2py_core.parse_expr_top input with
@@ -168,9 +195,116 @@ let run_plain (name : string) (params : string list) (input : string) : unit =
       let py_ast = Coq2py_core.translate e in
       print_string (Coq2py_core.py_function name params py_ast)
 
+
+(* ------------------------------------------------------------------ *)
+(* Batch extraction (--batch).
+
+   One module, many targets, parsed once. This exists because a module
+   that mentions Coq's classical [R] at all pulls in
+   ClassicalDedekindReals and runs to megabytes, and this project's
+   JSON parser is super-linear in input size -- so re-reading the
+   module per formula is what actually hurts, not the translation.
+
+   Every generated file carries a provenance header, and the output is
+   a pure function of (module bytes, target, --commit, --date): there
+   is no timestamp or path baked in unless the caller passes one, so
+   regenerating is byte-identical by construction. [--check]
+   regenerates in memory and diffs against what is already on disk,
+   which is the regeneration check itself. *)
+
+let provenance_header ~(target : string) ~(module_name : string)
+    ~(module_digest : string) ~(commit : string option) ~(date : string option) : string =
+  let line k v = Printf.sprintf "# %-18s %s\n" (k ^ ":") v in
+  "# Generated by coq2py --batch. DO NOT EDIT.\n"
+  ^ "#\n"
+  ^ line "source definition" target
+  ^ line "source module" module_name
+  ^ line "module md5" module_digest
+  ^ line "coq2py commit" (match commit with Some c -> c | None -> "unspecified")
+  ^ (match date with Some d -> line "extraction date" d | None -> "")
+  ^ "#\n"
+  ^ "# Proven for this file: translate_preserves_semantics (coq/Translate.v)\n\
+     # covers the Gallina-to-Python-AST step, and parse_print_roundtrip\n\
+     # (coq/Json.v) the wire format. NOT proven, by this project's own\n\
+     # design: PyPrint.v's AST-to-text rendering, the correspondence\n\
+     # between its formal Python semantics and CPython, and PrimFloat\n\
+     # vs hardware IEEE-754. See docs/roadmap.md.\n\
+     \n"
+
+let read_file (path : string) : string =
+  let ic = open_in_bin path in
+  let n = in_channel_length ic in
+  let s = really_input_string ic n in
+  close_in ic; s
+
+let write_file (path : string) (contents : string) : unit =
+  let oc = open_out_bin path in
+  output_string oc contents; close_out oc
+
+let run_batch ~(module_path : string) ~(outdir : string) ~(commit : string option)
+    ~(date : string option) ~(check : bool) (targets : string list) : unit =
+  let module_json = read_file module_path in
+  let module_name = Filename.basename module_path in
+  let module_digest = Digest.to_hex (Digest.string module_json) in
+  match prepare module_json with
+  | None ->
+      Printf.eprintf "coq2py: could not parse %s as a coqc JSON module\n" module_path;
+      exit 1
+  | Some p ->
+      let failures = ref 0 in
+      let differences = ref 0 in
+      List.iter
+        (fun target ->
+          match resolve p target with
+          | None -> not_recognized target; incr failures
+          | Some (params, applied) ->
+              let body = render target params applied in
+              let contents =
+                provenance_header ~target ~module_name ~module_digest ~commit ~date ^ body
+              in
+              let path = Filename.concat outdir (target ^ ".py") in
+              if check then
+                let existing = try Some (read_file path) with _ -> None in
+                match existing with
+                | Some e when e = contents ->
+                    Printf.printf "ok        %s\n" path
+                | Some _ ->
+                    Printf.printf "DIFFERS   %s\n" path; incr differences
+                | None ->
+                    Printf.printf "MISSING   %s\n" path; incr differences
+              else begin
+                write_file path contents;
+                Printf.printf "wrote     %s\n" path
+              end)
+        targets;
+      if !failures > 0 then exit 1;
+      if !differences > 0 then begin
+        Printf.eprintf
+          "coq2py: %d generated file(s) differ from what is on disk\n" !differences;
+        exit 1
+      end
+
 let () =
   match Sys.argv with
   | [| _; "--real"; target |] -> run_real target (read_all_stdin ())
-  | [| _; name; params_csv |] ->
+  | [| _; name; params_csv |] when name <> "--batch" ->
       run_plain name (String.split_on_char ',' params_csv) (read_all_stdin ())
+  | argv when Array.length argv > 1 && argv.(1) = "--batch" ->
+      let module_path = ref "" and outdir = ref "" in
+      let commit = ref None and date = ref None and check = ref false in
+      let targets = ref [] in
+      let rec go i =
+        if i < Array.length argv then
+          match argv.(i) with
+          | "--module" when i + 1 < Array.length argv -> module_path := argv.(i + 1); go (i + 2)
+          | "--out" when i + 1 < Array.length argv -> outdir := argv.(i + 1); go (i + 2)
+          | "--commit" when i + 1 < Array.length argv -> commit := Some argv.(i + 1); go (i + 2)
+          | "--date" when i + 1 < Array.length argv -> date := Some argv.(i + 1); go (i + 2)
+          | "--check" -> check := true; go (i + 1)
+          | t -> targets := t :: !targets; go (i + 1)
+      in
+      go 2;
+      if !module_path = "" || !outdir = "" || !targets = [] then usage ();
+      run_batch ~module_path:!module_path ~outdir:!outdir ~commit:!commit
+        ~date:!date ~check:!check (List.rev !targets)
   | _ -> usage ()

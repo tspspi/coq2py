@@ -2411,44 +2411,88 @@ Fixpoint inline_consts (fuel : nat) (ct : list (string * jvalue)) (j : jvalue) :
       end
   end.
 
-Definition real_decl_of_module_json (s target : string) : option real_decl :=
+(** * Parse once, query many: [prepared_module]
+
+    Every [*_of_module_json] entry point below used to re-parse the
+    whole module text, and rebuild its type table and constant table,
+    on every call. For a batch extraction that is the dominant cost:
+    the driver tries up to five declaration shapes per target, so a
+    run over [n] targets paid 5n full parses of the same bytes. It
+    matters more than it sounds, because a module that mentions Coq's
+    classical [R] at all drags in [ClassicalDedekindReals] and runs to
+    megabytes (measured: two one-line [R] functions extract to a 1.1MB
+    module), and this file's parser is super-linear in the input size
+    (measured: 10KB in 0.13s, 69KB in 7.3s).
+
+    [prepare_module] does that shared work once; the [*_of_prepared]
+    functions below take the result. The original [*_of_module_json]
+    names are kept as exact wrappers -- same behaviour, same results,
+    so every existing example and proof is untouched -- and the batch
+    driver uses the prepared form. *)
+Record prepared_module : Type := mk_prepared_module {
+  pm_decls : list jvalue;
+  pm_types : list (string * jvalue);
+  pm_consts : list (string * jvalue);
+  pm_fuel : nat
+}.
+
+Definition prepare_module (s : string) : option prepared_module :=
   match module_declarations s with
   | Some decls =>
-      match find_decl_by_name decls target with
-      | Some declj =>
-          decl_term_of_json (module_decl_types decls) (S (String.length s))
-            (inline_consts (S (String.length s))
-               (const_table (module_decl_types decls) decls) declj)
-      | None => None
-      end
+      let types := module_decl_types decls in
+      Some (mk_prepared_module decls types (const_table types decls) (S (String.length s)))
+  | None => None
+  end.
+
+Definition real_decl_of_prepared (pm : prepared_module) (target : string) : option real_decl :=
+  match find_decl_by_name pm.(pm_decls) target with
+  | Some declj =>
+      decl_term_of_json pm.(pm_types) pm.(pm_fuel)
+        (inline_consts pm.(pm_fuel) pm.(pm_consts) declj)
+  | None => None
+  end.
+
+Definition real_fix_decl_of_prepared (pm : prepared_module) (target : string) : option real_fix_decl :=
+  match find_decl_by_name pm.(pm_decls) target with
+  | Some declj =>
+      decl_fixgroup_item_of_json pm.(pm_types) pm.(pm_fuel)
+        (inline_consts pm.(pm_fuel) pm.(pm_consts) declj)
+  | None => None
+  end.
+
+Definition real_fix_decl_multi_of_prepared (pm : prepared_module) (target : string) : option real_fix_decl_multi :=
+  match find_decl_by_name pm.(pm_decls) target with
+  | Some declj =>
+      decl_fixgroup_item_multi_of_json pm.(pm_types) pm.(pm_fuel)
+        (inline_consts pm.(pm_fuel) pm.(pm_consts) declj)
+  | None => None
+  end.
+
+Definition real_fix_group_decl_of_prepared (pm : prepared_module) (target : string) : option real_fix_group_decl :=
+  match find_fixgroup_by_member_name pm.(pm_decls) target with
+  | Some declj =>
+      decl_fixgroup_of_json pm.(pm_types) pm.(pm_fuel)
+        (inline_consts pm.(pm_fuel) pm.(pm_consts) declj)
+  | None => None
+  end.
+
+Definition real_decl_of_module_json (s target : string) : option real_decl :=
+  match prepare_module s with
+  | Some pm => real_decl_of_prepared pm target
   | None => None
   end.
 
 Definition real_fix_decl_of_module_json (s target : string) : option real_fix_decl :=
-  match module_declarations s with
-  | Some decls =>
-      match find_decl_by_name decls target with
-      | Some declj =>
-          decl_fixgroup_item_of_json (module_decl_types decls) (S (String.length s))
-            (inline_consts (S (String.length s))
-               (const_table (module_decl_types decls) decls) declj)
-      | None => None
-      end
+  match prepare_module s with
+  | Some pm => real_fix_decl_of_prepared pm target
   | None => None
   end.
 
 (** Like [real_fix_decl_of_module_json], but for a self-recursive
     [Fixpoint] of *more than one* argument. *)
 Definition real_fix_decl_multi_of_module_json (s target : string) : option real_fix_decl_multi :=
-  match module_declarations s with
-  | Some decls =>
-      match find_decl_by_name decls target with
-      | Some declj =>
-          decl_fixgroup_item_multi_of_json (module_decl_types decls) (S (String.length s))
-            (inline_consts (S (String.length s))
-               (const_table (module_decl_types decls) decls) declj)
-      | None => None
-      end
+  match prepare_module s with
+  | Some pm => real_fix_decl_multi_of_prepared pm target
   | None => None
   end.
 
@@ -2456,15 +2500,8 @@ Definition real_fix_decl_multi_of_module_json (s target : string) : option real_
     [decl:fixgroup]: [target] names any *one* member (the caller's
     point of entry), but the result carries the *whole* group. *)
 Definition real_fix_group_decl_of_module_json (s target : string) : option real_fix_group_decl :=
-  match module_declarations s with
-  | Some decls =>
-      match find_fixgroup_by_member_name decls target with
-      | Some declj =>
-          decl_fixgroup_of_json (module_decl_types decls) (S (String.length s))
-            (inline_consts (S (String.length s))
-               (const_table (module_decl_types decls) decls) declj)
-      | None => None
-      end
+  match prepare_module s with
+  | Some pm => real_fix_group_decl_of_prepared pm target
   | None => None
   end.
 
@@ -2740,18 +2777,27 @@ Definition parse_member (types : list (string * jvalue)) (names : list var) (fue
       end
   end.
 
-Definition real_module_decl_of_module_json (s target : string) : option real_module_decl :=
-  match module_declarations s with
-  | Some decls =>
-      let types := module_decl_types decls in
-      let fuel := S (String.length s) in
-      let ct := const_table types decls in
-      let raws :=
-        List.map (fun m => match m with
-                           | MMFun n ans bodyj => MMFun n ans (inline_consts fuel ct bodyj)
-                           | _ => m
-                           end)
-          (raw_members_of_decls types decls) in
+(** The linker's own share of [prepare_module]'s job: collecting the
+    module's raw members and inlining constants into each one. Hoisted
+    out for exactly the reason [prepare_module] exists -- it is per
+    *module*, not per target. *)
+Record prepared_linked : Type := mk_prepared_linked {
+  pl_module : prepared_module;
+  pl_raws : list module_member_raw
+}.
+
+Definition prepare_linked (pm : prepared_module) : prepared_linked :=
+  mk_prepared_linked pm
+    (List.map (fun m => match m with
+                        | MMFun n ans bodyj => MMFun n ans (inline_consts pm.(pm_fuel) pm.(pm_consts) bodyj)
+                        | _ => m
+                        end)
+       (raw_members_of_decls pm.(pm_types) pm.(pm_decls))).
+
+Definition real_module_decl_of_prepared (pl : prepared_linked) (target : string) : option real_module_decl :=
+  let types := pl.(pl_module).(pm_types) in
+  let fuel := pl.(pl_module).(pm_fuel) in
+  let raws := pl.(pl_raws) in
       match find_raw raws target with
       | None => None
       | Some _ =>
@@ -2784,6 +2830,10 @@ Definition real_module_decl_of_module_json (s target : string) : option real_mod
           | Some fns => Some (mk_real_module_decl fns)
           | None => None
           end
-      end
+      end.
+
+Definition real_module_decl_of_module_json (s target : string) : option real_module_decl :=
+  match prepare_module s with
+  | Some pm => real_module_decl_of_prepared (prepare_linked pm) target
   | None => None
   end.

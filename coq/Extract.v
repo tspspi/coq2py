@@ -218,6 +218,10 @@ Extraction "coq2py_core.ml"
   real_decl_of_module_json real_fix_decl_of_module_json
   real_fix_decl_multi_of_module_json real_fix_group_decl_of_module_json
   real_module_decl_of_module_json
+  prepare_module prepare_linked
+  real_decl_of_prepared real_fix_decl_of_prepared
+  real_fix_decl_multi_of_prepared real_fix_group_decl_of_prepared
+  real_module_decl_of_prepared
   real_decl_to_expr real_fix_decl_to_expr
   real_fix_decl_multi_to_expr real_fix_group_decl_to_expr
   real_module_decl_to_expr.

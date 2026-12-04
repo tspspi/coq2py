@@ -1996,3 +1996,42 @@ below), and the open question of how the agent's own harness decides
 *which* declaration name(s) in its proof to extract (left to that
 harness, same as any other CLI tool's caller deciding its own
 arguments) — not something `coq2py` itself needs an opinion on.
+
+## Consumer-facing extraction: batch driver, provenance, regeneration check
+
+An external theory project asked for the pieces it needs to use this
+tool as a build step rather than by hand (`~/20261204/COQ2PY_GAPS.md`,
+its items C1/C2/C4). The ergonomics half, C4, is landed.
+
+`coq2py --batch --module <m.json> --out <dir> [--commit H] [--date D]
+[--check] <target>...` extracts many declarations from one module.
+`docs/batch-extraction.md` is the consumer-facing guide.
+
+Two things made this worth doing properly rather than scripting around
+the single-target CLI:
+
+- **Parsing dominates, and it is super-linear.** Measured on this
+  machine: a 10KB module takes 0.13s, a 69KB module 7.3s. Any module
+  that mentions classical `R` pulls in `ClassicalDedekindReals` and runs
+  to megabytes (two one-line `R` functions extract to 1.1MB), so the
+  parse is the whole cost. The driver also used to re-parse the module
+  *once per declaration shape it tried*, up to five times per target.
+  `prepare_module`/`prepare_linked` (RealJson.v) hoist the per-module
+  work -- parse, type table, constant table, and the linker's raw member
+  list -- out of the per-target path, and the five `*_of_prepared`
+  entry points take the result. The old `*_of_module_json` names are
+  kept as exact wrappers, so every existing example and proof is
+  untouched. Measured effect on a single target: 7.3s to 1.6s, and 5.1s
+  to 0.9s. Output verified byte-identical on six probe declarations.
+  The linked form is built lazily in the driver, since the four simpler
+  shapes are tried first and usually win.
+- **Reproducibility has to be designed in, not asserted.** The
+  acceptance criteria wanted both an extraction date in each header and
+  byte-identical regeneration, which conflict if the date is read from
+  the clock. Resolved by making output a pure function of (module bytes,
+  target, `--commit`, `--date`): nothing is read from the environment,
+  so regenerating with the same inputs is byte-identical by
+  construction, and `--check` diffs against what is on disk and exits
+  nonzero on any difference or missing file. Each header also records an
+  MD5 of the module bytes, which identifies the input exactly without
+  needing the module kept alongside.
