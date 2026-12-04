@@ -8,7 +8,9 @@ See [GOAL.md](GOAL.md) for the project's scope and architecture,
 [docs/duality.md](docs/duality.md) for the theory (proofs-as-programs,
 what extraction actually preserves, and exactly where this project's
 trust boundary is drawn), [docs/examples.md](docs/examples.md) for a full
-worked example from a Coq term to a running Python function, and
+worked example from a Coq term to a running Python function,
+[docs/batch-extraction.md](docs/batch-extraction.md) if you want to use
+coq2py from another project, and
 [docs/roadmap.md](docs/roadmap.md) for an honest list of what isn't built
 yet.
 
@@ -83,6 +85,7 @@ producing that JSON and running the result.
 coq/        Lang.v, PyLang.v, Translate.v, Json.v, PyPrint.v, Extract.v
 examples/   Kinematics.v -- the running physics example
 ocaml/      dune project wrapping the extracted pipeline in a CLI
-docs/       duality.md, examples.md, roadmap.md
+docs/       duality.md, examples.md, roadmap.md,
+            batch-extraction.md (using coq2py from another project)
 GOAL.md     project scope, architecture, and the trust boundary
 ```
