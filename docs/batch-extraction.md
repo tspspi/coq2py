@@ -43,6 +43,59 @@ to know which Coq constructs are recognized, read
 
 5. Commit `generated/*.py`, and wire the check below into CI.
 
+## Things that cost someone else a day
+
+Every item here was hit by a real project running this pipeline for the
+first time, and every one is verified against a fresh probe rather than
+repeated as folklore. Read this section before your first run.
+
+**Names are case-converted, and the two directions are opposite.** A
+declaration's first letter is lowercased: `RecordOut` appears in the
+JSON as `recordOut`, `Triple` as `triple`, `Z` as `z`. Pass the
+lowercased name to the CLI, not the name as you wrote it in Coq. A
+*constructor*'s first letter goes the other way and is uppercased, so
+Coq's own `pair` appears as `Pair`. That only matters if you are
+reading the JSON by hand, but it is confusing if you are not expecting
+it. Both follow OCaml's convention, which is what the extraction
+backend is really targeting.
+
+**Records and tuples nest in opposite directions.** This one silently
+produces wrong unpacking code rather than an error. A three-field
+record returns right-nested, a three-wide tuple left-nested:
+
+| Coq | Python |
+|---|---|
+| `Record T := Mk { a; b; c }` | `(a, (b, c))` |
+| `A * B * C` | `((a, b), c)` |
+
+The reason is that Coq's `A * B * C` already means `(A * B) * C`, while
+a record constructor is genuinely three-ary and is translated
+right-nested. Write your unpacking against the shape you actually
+declared.
+
+**A trivial wrapper disappears.** `Definition f x := g x` eta-contracts
+during extraction and arrives as a bare reference to `g`, not as a
+function of its own. It still extracts, because an eta-reduced
+declaration is recognized and re-expanded, but if you wanted `f` to be
+a distinct function with its own body, give it one.
+
+**Destructuring `let` of any width is fine.** `let '(a, b, c) := t in
+...` works, including on an argument and including rebuilding a wide
+result. If you saw this rejected before 2026-12-04, retry it: the
+recognizer used to bind only a single field.
+
+**Two Coq installations will fight.** If you have both a system and an
+opam Coq, *append* the opam path rather than prepending it. Prepending
+puts a different `coqc` first, which then tries to read `.vo` files
+built by the other one and fails on a version mismatch. The driver also
+links `coq-core.kernel`, so `OCAMLPATH` has to point at wherever your
+`ocamlfind` keeps it.
+
+**A rejected definition is named, never guessed at.** Anything outside
+the recognized subset exits nonzero and prints the target name. It is
+never silently mistranslated, so a clean run means every name you asked
+for was understood.
+
 ## Why batch, and not one invocation per formula
 
 Each invocation parses the whole module, and a module that mentions

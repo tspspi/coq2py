@@ -2149,6 +2149,19 @@ The general lesson is worth keeping: a recognizer feature built for one
 construct carried that construct's incidental assumptions into every
 other construct that reuses it, and only a different consumer found it.
 
+They also logged several encoding facts they had to work out by
+inspection, none of which were written down on this side. Those are now
+in `docs/batch-extraction.md`'s "Things that cost someone else a day",
+each re-verified here against a fresh probe rather than copied across:
+a declaration's first letter is lowercased in the JSON while a
+*constructor*'s is uppercased (so Coq's own `pair` arrives as `Pair`),
+and a record returns right-nested `(a, (b, c))` where a tuple of the
+same width returns left-nested `((a, b), c)` -- which produces wrong
+unpacking code rather than an error, so it is the expensive one. Also
+recorded there: a trivial wrapper eta-contracts and arrives as a bare
+reference, and two Coq installations on one PATH will read each other's
+`.vo` files and fail on a version mismatch.
+
 ## Ingestion performance: two more O(n^2) spots, both outside the parser
 
 The entry above recorded megabyte-scale `R` modules as still slow and
