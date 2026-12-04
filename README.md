@@ -87,5 +87,7 @@ examples/   Kinematics.v -- the running physics example
 ocaml/      dune project wrapping the extracted pipeline in a CLI
 docs/       duality.md, examples.md, roadmap.md,
             batch-extraction.md (using coq2py from another project)
+skills/     installable agent skills (coq2py-extract) -- see
+            skills/README.md for how to install them
 GOAL.md     project scope, architecture, and the trust boundary
 ```

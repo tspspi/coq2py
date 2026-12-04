@@ -1,0 +1,7 @@
+interface:
+  display_name: "coq2py Extract"
+  short_description: "Extract Python from Coq definitions through coq2py's checked translation."
+  default_prompt: "Use $coq2py-extract to write extractable Coq definitions, run the batch driver with provenance, and wire the regeneration and cross-check tests."
+
+policy:
+  allow_implicit_invocation: true
