@@ -42,3 +42,8 @@ __pycache__/
 
 # Claude Code session-local state (scheduled task locks etc.), not project content
 /.claude/
+
+# Agent-facing working notes, kept locally rather than published with
+# the repository
+/GOAL.md
+/AGENTS.md

@@ -180,6 +180,3 @@ parsed once per run, not once per target.
   gotchas section this skill condenses.
 - `docs/roadmap.md` — what is recognized, what is deliberately not,
   and why.
-- `GOAL.md` — scope, architecture and the trust boundary in full.
-- `AGENTS.md` — tool-reliability rules for editing this repo itself.
-  Read that one before modifying coq2py, not before using it.

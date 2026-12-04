@@ -45,6 +45,6 @@ For Codex, install to wherever your configuration points; the
 ## Scope
 
 `coq2py-extract` is about *using* coq2py from another project. It is
-deliberately not about developing coq2py itself — `AGENTS.md` at the
-repository root covers that, including the tool-reliability rules for
-editing the large, repetitive files in `coq/`.
+deliberately not about developing coq2py itself: editing the large,
+repetitive proof files under `coq/` has its own rules, which are not in
+scope here.

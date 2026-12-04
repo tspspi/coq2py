@@ -4,8 +4,8 @@ This is the consumer-facing guide. It describes how a separate project
 (a "theory project" with its own `.v` files) gets proven-translated
 Python out of coq2py, with provenance and a regeneration check.
 
-If you want to know what coq2py proves and what it does not, read
-[GOAL.md](../GOAL.md) and the trust-boundary section below. If you want
+If you want to know what coq2py proves and what it does not, read the
+trust-boundary section below and [duality.md](duality.md). If you want
 to know which Coq constructs are recognized, read
 [roadmap.md](roadmap.md).
 

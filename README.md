@@ -4,8 +4,7 @@ A certified Coq-to-Python extraction backend: a translator written and
 *proved correct* in Gallina, extracted to OCaml via Coq's own extraction
 mechanism, rather than a hand-written, unverified code generator.
 
-See [GOAL.md](GOAL.md) for the project's scope and architecture,
-[docs/duality.md](docs/duality.md) for the theory (proofs-as-programs,
+See [docs/duality.md](docs/duality.md) for the theory (proofs-as-programs,
 what extraction actually preserves, and exactly where this project's
 trust boundary is drawn), [docs/examples.md](docs/examples.md) for a full
 worked example from a Coq term to a running Python function,
@@ -58,10 +57,10 @@ make wave_sim  # extracts + runs the Discretize.v wave simulator, plots it
 ```
 
 Requires `coqc`/`coq-stdlib`, OCaml, and `dune` for the first three —
-nothing beyond what's already needed for ordinary Coq extraction (see
-GOAL.md's dependency policy: deliberately no MetaCoq/coq-equations/bignum
-libraries). `make wave_sim` additionally needs `numpy` (required) and
-`matplotlib` (optional — skipped with a message if absent) to run
+nothing beyond what's already needed for ordinary Coq extraction
+(deliberately no MetaCoq/coq-equations/bignum libraries). `make
+wave_sim` additionally needs `numpy` (required) and `matplotlib`
+(optional — skipped with a message if absent) to run
 `runtime/wave1d.py`, the hand-written, unproven external runtime
 described in [docs/examples.md](docs/examples.md)'s Example 13 and
 [docs/roadmap.md](docs/roadmap.md)'s electromagnetism entry.
@@ -89,5 +88,4 @@ docs/       duality.md, examples.md, roadmap.md,
             batch-extraction.md (using coq2py from another project)
 skills/     installable agent skills (coq2py-extract) -- see
             skills/README.md for how to install them
-GOAL.md     project scope, architecture, and the trust boundary
 ```
