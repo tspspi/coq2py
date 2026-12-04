@@ -88,7 +88,7 @@ let try_real_decl (p : prepared) (target : string) :
   match Coq2py_core.real_decl_of_prepared p.pm target with
   | Some rd ->
       (match Coq2py_core.real_decl_to_expr rd with
-       | Some e -> Some (rd.Coq2py_core.rd_argnames, e)
+       | Some e -> Some (Coq2py_core.rd_argnames rd, e)
        | None -> None)
   | None -> None
 
@@ -98,7 +98,7 @@ let try_real_fix_decl (p : prepared) (target : string) :
   | Some rfd ->
       (match Coq2py_core.real_fix_decl_to_expr rfd with
        | Some e ->
-           let params = [ rfd.Coq2py_core.rfd_param ] in
+           let params = [ Coq2py_core.rfd_param rfd ] in
            Some (params, apply_params e params)
        | None -> None)
   | None -> None
@@ -109,7 +109,7 @@ let try_real_fix_decl_multi (p : prepared) (target : string) :
   | Some rfdm ->
       (match Coq2py_core.real_fix_decl_multi_to_expr rfdm with
        | Some e ->
-           let params = rfdm.Coq2py_core.rfdm_params in
+           let params = Coq2py_core.rfdm_params rfdm in
            Some (params, apply_params e params)
        | None -> None)
   | None -> None

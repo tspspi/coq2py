@@ -346,6 +346,18 @@ Extraction "coq2py_core.ml"
   real_decl_of_prepared real_fix_decl_of_prepared
   real_fix_decl_multi_of_prepared real_fix_group_decl_of_prepared
   real_module_decl_of_prepared
+  (* The record accessors ocaml/driver/main.ml reads. These have to be
+     named as roots explicitly, not left to fall out of the records
+     they project: Coq's extraction *unboxes* a one-constructor,
+     one-field record, and whether it still emits the projection
+     alongside depends on the Coq version. It does at 8.18.0 (this
+     dev machine); it does not at 8.20.1, where the driver then fails
+     to link against rfgd_fns/rmd_fns. Reported from a real
+     downstream build. Naming all five as roots makes the generated
+     interface the same on both, and the driver calls them as plain
+     functions rather than reading record fields, so it no longer
+     depends on which representation extraction chose. *)
+  rd_argnames rfd_param rfdm_params rfgd_fns rmd_fns
   real_decl_to_expr real_fix_decl_to_expr
   real_fix_decl_multi_to_expr real_fix_group_decl_to_expr
   real_module_decl_to_expr.
