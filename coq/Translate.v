@@ -3,7 +3,8 @@
     The proven heart of coq2py: the translation from the source subset
     (Lang.v) to the target subset (PyLang.v), together with a
     machine-checked theorem that it preserves semantics. This is the one
-    component GOAL.md calls out as unconditionally requiring proof: it is
+    component the trust boundary (docs/duality.md) calls out as
+    unconditionally requiring proof: it is
     "part of the actual translator".
 
     Since source [value]s and target [pyvalue]s are now separate (mirrored)

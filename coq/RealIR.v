@@ -1,6 +1,6 @@
 (** RealIR.v
 
-    A first step toward GOAL.md's still-open "reconciling Json.v's
+    A first step toward the still-open "reconciling Json.v's
     grammar against Coq's actual [Extraction Language JSON] output"
     question: a formal model of a *recognized fragment* of that real
     IR, together with a proof that translating it into our existing

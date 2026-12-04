@@ -3,8 +3,9 @@
    This is explicitly *not* part of the proven translator: it is file
    I/O, argument parsing, and declaration-shape dispatch glue around
    proven/extracted entry points (parse_expr_top / real_*_of_module_json
-   / real_*_to_expr / translate / py_function). Per GOAL.md, peripheral
-   plumbing like this does not need its own correctness proof -- only
+   / real_*_to_expr / translate / py_function). Per this project's trust
+   boundary (docs/duality.md), peripheral plumbing like this does not
+   need its own correctness proof -- only
    the Gallina pipeline it calls does.
 
    Two input modes, matching the two JSON shapes this project's

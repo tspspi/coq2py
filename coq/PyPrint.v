@@ -1,8 +1,9 @@
 (** PyPrint.v
 
     The final stage of the pipeline: rendering a [pyexpr] (PyLang.v) as
-    actual Python source text. Per GOAL.md this is explicitly *not* part
-    of the translator that requires proof -- it's structure-preserving
+    actual Python source text. Per this project's trust boundary
+    (docs/duality.md) this is explicitly *not* part of the translator
+    that requires proof -- it's structure-preserving
     text formatting, not a semantics-affecting transformation, so it sits
     outside the trust boundary the rest of this development cares about
     (the same way CompCert does not verify its final assembly printer).

@@ -61,7 +61,7 @@
     enough that none of these small, terminating terms ever run out.
 
     This is also the first concrete instance of the project's stated goal
-    (GOAL.md): "express physics in Coq, extract a Python simulator proven
+    : "express physics in Coq, extract a Python simulator proven
     correct". Examples 1 and 2 are deliberately tiny instances -- integers
     standing in for what would eventually be a floating-point/numpy state
     vector -- chosen to stay inside the subset that's actually proven

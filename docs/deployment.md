@@ -1,7 +1,7 @@
 # Deploying `coq2py` to the remote host
 
-This is the packaging/invocation protocol GOAL.md's "Target environments"
-table describes but, until now, didn't spell out: exactly what ships to
+This is the packaging/invocation protocol for the two-machine split:
+exactly what ships to
 the remote deployment host, how the theory-evaluating agent there invokes
 `coq2py`, and how results come back. See `docs/roadmap.md`'s "Deployment
 target" entry for how this was closed and what it doesn't cover.
@@ -20,8 +20,7 @@ library `coq/Extract.v`'s own header explains the build needs (for the
 `PrimFloat`/`Uint63` realizers) is a *link-time* cost only: `dune
 build`'s native-code default compiles it statically into the
 executable. The remote host does still need `coqc`/`coq-core`
-installed -- per GOAL.md's target-environment table, that's a separate,
-already-assumed requirement for the host's own job of type-checking the
+installed -- that's a separate, already-assumed requirement for the host's own job of type-checking the
 agent's freshly-written proofs, not something this binary itself needs
 at runtime.
 
@@ -61,7 +60,7 @@ Extraction "module.json" <the_definition_name>.
 ```
 
 and runs `coqc` on it the normal way -- already a requirement of that
-host regardless of `coq2py` (GOAL.md's target-environment table). That
+host regardless of `coq2py`. That
 produces `module.json`, Coq's own standard extraction output, which is
 then piped straight into `coq2py --real <the_definition_name>` on
 stdin:
@@ -92,7 +91,7 @@ On failure -- the name wasn't found in the module, or its declaration
 isn't in the recognized subset -- nothing is printed to stdout, a
 one-line explanation goes to stderr, and the exit code is nonzero. This
 is a deliberate design choice carried over from this project's trust
-boundary (GOAL.md): a `coq2py` failure is always a loud, checkable
+boundary (docs/duality.md): a `coq2py` failure is always a loud, checkable
 `None`/nonzero-exit, never a silently-wrong Python program. The parse
 step for the *first* input form (plain `Json.v`-encoded `expr`) also
 warns on stderr (without failing) if trailing bytes are left over after

@@ -1,7 +1,7 @@
 # Roadmap / known gaps
 
 An honest accounting of where this project currently stands relative to
-the vision in [GOAL.md](../GOAL.md), referenced from several source files
+its goals, referenced from several source files
 so the gaps are visible right next to the code they apply to rather than
 only here.
 
@@ -507,7 +507,7 @@ defines and proves a parser for -- it is **not yet fully** reconciled
 against what Coq's own `Extraction Language JSON` backend actually emits
 for a real, human-written `.v` file, though a first, proven step now
 exists (`coq/RealIR.v`). Everything below was checked empirically (Coq
-8.18.0, the dev-machine version per GOAL.md's table) rather than left as
+8.18.0, the dev-machine version) rather than left as
 an open guess.
 
 - With this project's own OCaml-native realizers loaded (`ExtrOcamlZInt`
@@ -1063,7 +1063,7 @@ same group) is the worked instance, run as real, checked Python.
 ## Not proved: the pretty-printer
 
 `PyPrint.v`'s `py_expr`/`py_function` are deliberately unproved, per
-GOAL.md's distinction between "part of the translator" (needs proof) and
+the distinction between "part of the translator" (needs proof) and
 peripheral plumbing (doesn't). They're structure-preserving text
 formatting, not a semantics-affecting transformation, so a bug there can
 produce ugly or non-compiling Python but can't silently produce Python
@@ -1105,7 +1105,7 @@ axiom, no new ones):
   proved for the CPython scoping fix) plus the standard library's
   `seq_NoDup` finish it.
 
-None of this is the semantics-preservation theorem GOAL.md's trust
+None of this is the semantics-preservation theorem this project's trust
 boundary explicitly declines to attempt for this file -- it's the
 largest *bounded* slice of "verification where possible" that doesn't
 require one.
@@ -1280,8 +1280,8 @@ Not yet covered, in roughly the order they'd likely be needed:
 
 `Extract.v` uses the stock `ExtrOcamlZInt` realizer, mapping Coq's `Z` to
 OCaml's fixed-width native `int` — chosen deliberately to keep the
-dependency footprint at zero (no bignum library), per GOAL.md's
-dependency policy. The honest cost: this does not yet match Python's
+dependency footprint at zero (no bignum library), per this project's
+zero-dependency policy. The honest cost: this does not yet match Python's
 arbitrary-precision integers for values outside native-int range. Revisit
 if/when a project depending on this actually needs it.
 
@@ -1302,7 +1302,7 @@ realizer with no new *data-format* dependency (`Extract.v`'s comment
 covers the one real cost: `Json.v`'s float codec goes through
 `Prim2SF`/`SF2Prim`, which pull in enough further `PrimFloat`/`Uint63`
 primitives that `ocaml/driver/`'s build now links `coq-core.kernel` —
-already installed wherever `coqc` is, per GOAL.md's dependency table, so
+already installed wherever `coqc` is, per that same policy, so
 this is "reachable as an OCaml library," not "a new install").
 
 The JSON wire encoding is exact, not decimal: a float is serialized as
@@ -1326,8 +1326,8 @@ IEEE-754 binary64.
 
 ## The real target is physics, not integers
 
-GOAL.md's actual motivation is expressing physics in Coq and extracting
-proven-correct numpy/PyTorch-backed simulators. Getting there needs, at
+This project's actual motivation is expressing physics in Coq and
+extracting proven-correct numpy/PyTorch-backed simulators. Getting there needs, at
 minimum:
 
 - A formalization of (a subset of) real-number arithmetic (`R` in Coq) and
@@ -1927,7 +1927,7 @@ construct", not "numpy's own semantics as a proven `expr` construct".
 
 ## Deployment target: the remote host
 
-Per GOAL.md, the remote deployment host is meant to run `coqc` (already
+Per docs/deployment.md, the remote deployment host is meant to run `coqc` (already
 installed there) against proofs a theory-evaluating agent writes at
 runtime, feeding the resulting JSON IR to an already-built
 `coq2py` binary copied over from the dev machine — not to rebuild

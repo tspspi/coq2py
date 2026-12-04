@@ -4,7 +4,7 @@
     Python expressions coq2py generates. [peval] is the formal semantics we
     assign to it -- i.e. this is the formal specification of what we claim
     these Python constructs mean. The honest, explicitly-accepted trust
-    boundary (see GOAL.md and docs/duality.md) is that *this* semantics
+    boundary (see docs/duality.md) is that *this* semantics
     faithfully describes what the real CPython interpreter does on the
     corresponding generated source text; that correspondence is assumed,
     not proved, here -- exactly the role real hardware/assembly semantics

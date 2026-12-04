@@ -42,7 +42,7 @@
     [pderiv_comm]: a fact that is exactly, algebraically true of the
     symbols involved, proved by [field]/[ring], not a numerical-analysis
     limit argument (which would need machinery -- Taylor's theorem with
-    remainder -- this project's dependency policy (GOAL.md) deliberately
+    remainder -- this project's zero-dependency policy deliberately
     avoids pulling in).
 
     * What this theorem does *not* cover: stability

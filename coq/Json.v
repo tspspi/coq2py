@@ -8,8 +8,8 @@
     output -- see docs/roadmap.md for the honest status of reconciling the
     two.
 
-    This is the proof GOAL.md calls for on the ingestion side: "it is
-    acceptable if it only accepts Coq's subset language", so the theorem
+    This is the proof the ingestion side calls for (docs/duality.md):
+    "it is acceptable if it only accepts Coq's subset language", so the theorem
     below is a round-trip property over exactly that restricted grammar,
     not a general JSON parser. [print_expr] *is* the grammar specification
     (there is no separate prose grammar to be faithful to); [parse_expr] is
@@ -2348,7 +2348,7 @@ Definition parse_expr_top (s : string) : option (expr * string) :=
     [expr_fuel e]) recovers exactly the original term and consumes exactly
     the printed text, leaving [rest] untouched. This is the "parser is a
     proven inverse of our own grammar" correctness statement discussed in
-    GOAL.md.
+    docs/duality.md.
 
     Proved by *strong induction on [expr_fuel e]* ([well_founded_induction
     lt_wf], via the [Hstrong] helper below), not structural induction on

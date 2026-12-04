@@ -75,8 +75,8 @@ from.
 
 For most Coq developments that's an acceptable risk (the backend is
 mature, the failure mode is rare, and and the alternative — don't extract,
-just read the proof — gives you nothing to run). This project's premise,
-stated in [GOAL.md](../GOAL.md), is to not accept that risk silently for
+just read the proof — gives you nothing to run). This project's premise
+is to not accept that risk silently for
 the Coq-to-Python direction: wherever a transformation step actually
 changes a program's meaning (parsing text into an AST, translating one
 AST into another), that step should itself be a Gallina function with a
@@ -132,8 +132,8 @@ $$
 $$
 
 i.e. the parser is a proven two-sided inverse of the printer, restricted to
-exactly the subset this codebase supports — "acceptable if it only accepts
-Coq's subset language," as [GOAL.md](../GOAL.md) puts it. There is no
+exactly the subset this codebase supports: the recognizer is only ever
+required to accept Coq's subset language, never all of it. There is no
 separate, independently-stated "JSON grammar" floating around as prose
 documentation that the code might silently drift from: `print_expr` *is*
 the grammar, and the theorem says the parser recovers exactly what it
@@ -160,6 +160,6 @@ CompCert's own documented trust base):**
 - The `PyPrint.v` pretty-printer (text formatting only — see above).
 
 This is a smaller, more precisely-drawn boundary than "trust the whole
-tool," and it is exactly the boundary [GOAL.md](../GOAL.md) set out to
+tool," and it is exactly the boundary this project set out to
 draw: proof where a transformation can silently change what a program
 means, ordinary engineering trust everywhere else.

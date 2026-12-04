@@ -1,8 +1,8 @@
 (** Lang.v
 
     The source language: the (deliberately small, first) subset of Gallina
-    expressions that coq2py's translator accepts. This stands in for the
-    restricted "CoqIR" described in GOAL.md until ingestion is wired to
+    expressions that coq2py's translator accepts. This stands in for a
+    restricted "CoqIR" until ingestion is wired to
     Coq's own [Extraction Language JSON] output -- see docs/roadmap.md for
     the current, honest status of that gap.
 
@@ -106,7 +106,7 @@ this project introduces here, not a hidden assumption -- classical
     comparisons cannot compute a transcendental function by any finite
     composition. So [prim_exp]/[prim_ln]/[prim_pow] below are declared
     as new [Axiom]s -- a genuinely new trust category this project
-    introduces, distinct from the ones GOAL.md already documents
+    introduces, distinct from the ones docs/duality.md already documents
     ([PrimFloat]'s own kernel-trusted primitives; the stdlib's
     [FloatAxioms.SF2Prim_Prim2SF]). Deliberately kept to the *barest*
     honest claim: each axiom only asserts a function of the right
