@@ -93,6 +93,14 @@ Extract Constant prim_sinh => "(fun x -> Float64.of_float (Stdlib.sinh (Float64.
 Extract Constant prim_cosh => "(fun x -> Float64.of_float (Stdlib.cosh (Float64.to_float x)))".
 Extract Constant prim_tanh => "(fun x -> Float64.of_float (Stdlib.tanh (Float64.to_float x)))".
 
+(** [prim_z_to_float] (G3 in the external gaps register: a variable,
+    not just literal, argument to [IZR]). [Z] extracts to OCaml's own
+    native [int] under this project's [ExtrOcamlZInt] realizer (see
+    this file's own header), so the conversion is exactly OCaml's own
+    [float_of_int] -- no bignum/precision subtlety beyond what already
+    applies to every other [Z] value this project extracts. *)
+Extract Constant prim_z_to_float => "(fun z -> Float64.of_float (Stdlib.float_of_int z))".
+
 (** [RealJson.v] (this project's new real-[coqc]-JSON ingestion parser,
     see that file's header) exposed a genuine performance problem in
     *existing* [Json.v]/[nat] extraction choices that its own small,

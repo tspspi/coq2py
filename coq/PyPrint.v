@@ -362,9 +362,26 @@ Fixpoint py_expr (e : pyexpr) : string :=
   | PNil => "()"
   | PCons hd tl => "(" ++ py_expr hd ++ ", " ++ py_expr tl ++ ")"
   | PListMatch scrutinee nilcase hd tl conscase =>
-      "(" ++ py_expr nilcase ++ " if (" ++ py_expr scrutinee ++ ") == () else "
-        ++ "((" ++ hd ++ " := (" ++ py_expr scrutinee ++ ")[0]), ("
-        ++ tl ++ " := (" ++ py_expr scrutinee ++ ")[1]), " ++ py_expr conscase ++ ")[-1])"
+      (** [scrutinee] is bound ONCE, to the reserved name [_lm_s] (safe
+          for the same reason [PArrMap2]'s own [_bc_a]/[_bc_b] already
+          are: [py_expr] only ever runs on the tree [PyRename.v]'s pass
+          has already alpha-renamed every user binder away from, so no
+          real source identifier can reach here). Printing it three
+          times (the original rendering) meant *running* it three
+          times -- harmless for a variable, catastrophic for anything
+          recursive, confirmed directly (G2 in the external gaps
+          register: a destructuring match over a recursive call
+          duplicated that call's own cost per occurrence, compounding
+          per level of recursion). This is a pure rendering change,
+          needing no new proof: [PyPrint.v] is the explicitly unproven
+          layer (docs/duality.md), so what has to hold is only that
+          the VALUE computed is unchanged -- checked directly, not
+          merely argued, on the exact recursive-pair shape G2 reported
+          (22 levels of nesting: ~4.8s before, ~0.00004s after, same
+          result). *)
+      "((_lm_s := (" ++ py_expr scrutinee ++ ")), (" ++ py_expr nilcase ++ " if _lm_s == () else "
+        ++ "((" ++ hd ++ " := _lm_s[0]), ("
+        ++ tl ++ " := _lm_s[1]), " ++ py_expr conscase ++ ")[-1]))[-1]"
   | PRecord k1 e1 k2 e2 =>
       "{" ++ py_qstring k1 ++ ": " ++ py_expr e1 ++ ", "
         ++ py_qstring k2 ++ ": " ++ py_expr e2 ++ "}"
@@ -372,9 +389,11 @@ Fixpoint py_expr (e : pyexpr) : string :=
   | PInl e1 => "(""inl"", " ++ py_expr e1 ++ ")"
   | PInr e1 => "(""inr"", " ++ py_expr e1 ++ ")"
   | PCase scrutinee x1 case1 x2 case2 =>
-      "(((" ++ x1 ++ " := (" ++ py_expr scrutinee ++ ")[1]), " ++ py_expr case1 ++ ")[-1] if ("
-        ++ py_expr scrutinee ++ ")[0] == ""inl"" else ((" ++ x2 ++ " := ("
-        ++ py_expr scrutinee ++ ")[1]), " ++ py_expr case2 ++ ")[-1])"
+      (** Same single-binding fix as [PListMatch] above, reserved name
+          [_cm_s]. *)
+      "((_cm_s := (" ++ py_expr scrutinee ++ ")), (((" ++ x1 ++ " := _cm_s[1]), " ++ py_expr case1
+        ++ ")[-1] if _cm_s[0] == ""inl"" else ((" ++ x2 ++ " := _cm_s[1]), " ++ py_expr case2
+        ++ ")[-1]))[-1]"
   | PStrConst s => py_text_qstring s
   | PStrConcat e1 e2 => "(" ++ py_expr e1 ++ " + " ++ py_expr e2 ++ ")"
   | PStrEq e1 e2 => "(" ++ py_expr e1 ++ " == " ++ py_expr e2 ++ ")"
@@ -407,8 +426,13 @@ Fixpoint py_expr (e : pyexpr) : string :=
   | PNone => "(""none"",)"
   | PSome e1 => "(""some"", " ++ py_expr e1 ++ ")"
   | POptionMatch scrutinee nonecase x somecase =>
-      "(" ++ py_expr nonecase ++ " if (" ++ py_expr scrutinee ++ ")[0] == ""none"" else (("
-        ++ x ++ " := (" ++ py_expr scrutinee ++ ")[1]), " ++ py_expr somecase ++ ")[-1])"
+      (** Same single-binding fix as [PListMatch] above, reserved name
+          [_om_s] -- this is the shape the external gaps register's
+          own "earlier projection diagnosis" names directly
+          (`cc_transform_rows`/`cc_apply_action_row`, both option-
+          matches over a recursive tail). *)
+      "((_om_s := (" ++ py_expr scrutinee ++ ")), (" ++ py_expr nonecase ++ " if _om_s[0] == ""none"" else (("
+        ++ x ++ " := _om_s[1]), " ++ py_expr somecase ++ ")[-1]))[-1]"
   | PArrConst es =>
       (** A Python tuple literal, the same immutable-sequence choice
           [PRecordN]/[PListMatch] already made for structured values --
@@ -479,6 +503,18 @@ Fixpoint py_expr (e : pyexpr) : string :=
       "(lambda _qa, _qb: " ++ py_qop_body op ++ ")(" ++ py_expr e1 ++ ", " ++ py_expr e2 ++ ")"
   | PQUn op e1 =>
       "(lambda _qa: " ++ py_qun_body op ++ ")(" ++ py_expr e1 ++ ")"
+  | PFOfZ e1 =>
+      (** Python's own [float()] constructor does exactly what [IZR]
+          means: convert an exact integer into the nearest-
+          representable float. The *conversion itself* is realized by
+          [Lang.v]'s [prim_z_to_float] axiom (see that file's header);
+          this is just the matching call in generated text. *)
+      "float(" ++ py_expr e1 ++ ")"
+  | PFPowN base nexp =>
+      (** [nexp] is a literal [nat] baked into the term (the same
+          shape [ERepeat]'s own count already has), so it prints as a
+          plain decimal integer -- never user input, never quoted. *)
+      "(" ++ py_expr base ++ " ** " ++ nat_to_string nexp ++ ")"
   | PFPrim1 fn e1 =>
       (** [Lang.v]'s [is_prim1_name] list is spelled exactly as
           Python's own [math] module spells these, and

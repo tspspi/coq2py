@@ -444,7 +444,23 @@ Inductive real_expr : Type :=
   | RGlobalRef (name : var)
   | RAppE (f : real_expr) (args : list real_expr)
   | RProjLet (nskip : nat) (last : bool) (x : var) (scrutinee body : real_expr)
-  | RLam (x : var) (body : real_expr).
+  | RLam (x : var) (body : real_expr)
+  | RLet (x : var) (e1 e2 : real_expr)
+  | RIZR (e : real_expr)
+  | RPowN (e : real_expr) (n : nat).
+
+(** [RLet]/[RIZR]/[RPowN]: an ordinary local [let] (G1 in the external
+    gaps register), a variable (not just literal) argument to [IZR]
+    (G3), and a natural-exponent real power (G6). All three are
+    *ordinary value-level* constructs with real [real_eval] cases and
+    real, non-vacuous bullets in [real_to_expr_preserves_semantics] --
+    unlike [RGlobalRef]/[RAppE]/[RLam], which are [None] by
+    construction because nothing on the [value]/[eval] side could give
+    them a meaning. [RLet] lands directly on [Lang.v]'s own, already-
+    proven [ELet] (confirmed by probe to be exactly how [coqc] emits
+    an [expr:let] node: a [name]/[nameval]/[body] triple). [RIZR]
+    lands on [EFOfZ] ([Lang.v]'s new [prim_z_to_float] axiom); [RPowN]
+    on [EFPowN] (a real Gallina [Fixpoint], no axiom). *)
 
 (** [RLam x body]: an anonymous function appearing *inside* a
     declaration's body rather than as its outer [argnames] wrapper.
@@ -609,6 +625,21 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
           if string_dec fn "fst" then Some v1
           else if string_dec fn "snd" then Some v2
           else None
+      | Some (VZ z) =>
+          (* [IZR] applied to a genuinely *variable* integer -- see
+             [RIZR]'s own header. A concrete [Z] literal is still
+             constant-folded straight to an [RFLit] at JSON-parse time
+             (RealJson.v's [real_app_of_json]); this is the fallback
+             for when it isn't one, reached here because the RApp1
+             shape (an ordinary unary call) is the same regardless of
+             which path built it -- the explicit-apply JSON node, or
+             an eta-reduced alias's own arity-inferred reconstruction
+             (RealJson.v's [parse_member]), which builds a bare
+             [RApp1 "iZR" ...] directly, bypassing [real_app_of_json]
+             entirely. Wiring "iZR" in here, not just there, is what
+             makes both paths agree. *)
+          if string_dec fn "iZR" then Some (VFloat (prim_z_to_float z))
+          else None
       | Some (VFloat f) =>
           if string_dec fn "ropp" then Some (VFloat (PrimFloat.opp f))
           else if string_dec fn "rabs" then Some (VFloat (PrimFloat.abs f))
@@ -651,6 +682,8 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
           else if string_dec fn "rmin" then
             Some (VFloat (if PrimFloat.ltb f2 f1 then f2 else f1))
           else if string_dec fn "rpower" then Some (VFloat (prim_pow f1 f2))
+          else if string_dec fn "req" then Some (VBool (PrimFloat.eqb f1 f2))
+          else if string_dec fn "rlt" then Some (VBool (PrimFloat.ltb f1 f2))
           else None
       | _, _ => None
       end
@@ -773,6 +806,21 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
       | None => None
       end
   | RLam _ _ => None
+  | RLet x e1 e2 =>
+      match real_eval rho e1 with
+      | Some v1 => real_eval ((x, v1) :: rho) e2
+      | None => None
+      end
+  | RIZR e1 =>
+      match real_eval rho e1 with
+      | Some (VZ z) => Some (VFloat (prim_z_to_float z))
+      | _ => None
+      end
+  | RPowN e1 n =>
+      match real_eval rho e1 with
+      | Some (VFloat f) => Some (VFloat (pow_float f n))
+      | _ => None
+      end
   end.
 
 (** The translator: recognize each intrinsic by the exact unqualified
@@ -795,6 +843,7 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
           else if string_dec fn "rinv" then Some (EFDiv (EFConst 1%float) e1)
           else if string_dec fn "exp" then Some (EFExp e1)
           else if string_dec fn "ln" then Some (EFLn e1)
+          else if string_dec fn "iZR" then Some (EFOfZ e1)
           else if is_prim1_name fn then Some (EFPrim1 fn e1)
           else match qun_of_name fn with
                | Some op => Some (EQUn op e1)
@@ -820,6 +869,8 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
           else if string_dec fn "rmax" then Some (EFMax e1 e2)
           else if string_dec fn "rmin" then Some (EFMin e1 e2)
           else if string_dec fn "rpower" then Some (EFPow e1 e2)
+          else if string_dec fn "req" then Some (EFEq e1 e2)
+          else if string_dec fn "rlt" then Some (EFLt e1 e2)
           else match qop_of_name fn with
                | Some op => Some (EQOp op e1 e2)
                | None => None
@@ -923,6 +974,21 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
       | _, _ => None
       end
   | RLam _ _ => None
+  | RLet x e1 e2 =>
+      match real_to_expr e1, real_to_expr e2 with
+      | Some e1', Some e2' => Some (ELet x e1' e2')
+      | _, _ => None
+      end
+  | RIZR e1 =>
+      match real_to_expr e1 with
+      | Some e1' => Some (EFOfZ e1')
+      | None => None
+      end
+  | RPowN e1 n =>
+      match real_to_expr e1 with
+      | Some e1' => Some (EFPowN e1' n)
+      | None => None
+      end
   end.
 
 (** [real_expr] has no closures/recursion at all (that is exactly what
@@ -997,6 +1063,9 @@ Fixpoint real_expr_depth (re : real_expr) : nat :=
       S (Nat.max ((nskip + (if last then 0 else 1)) + real_expr_depth scrutinee)
                  (real_expr_depth body))
   | RLam _ body => S (real_expr_depth body)
+  | RLet _ e1 e2 => S (Nat.max (real_expr_depth e1) (real_expr_depth e2))
+  | RIZR e1 => S (real_expr_depth e1)
+  | RPowN e1 _ => S (real_expr_depth e1)
   end.
 
 (** A *named* copy of [real_expr_depth]'s own anonymous [RRecordN]
@@ -1138,11 +1207,15 @@ Proof.
       [inversion Htrans; subst; simpl; rewrite IH1;
        destruct (real_eval rho re) as [[z|b|p1 p2|f|s pr bd ce|vs|rk1 rv1 rk2 rv2|cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|fnv|cga cgb cgc| |sov|av]|];
        reflexivity|].
+    destruct (string_dec fn "iZR") as [Heq|Hne10];
+      [inversion Htrans; subst; simpl; rewrite IH1;
+       destruct (real_eval rho re) as [[z|b|p1 p2|f|s pr bd ce|vs|rk1 rv1 rk2 rv2|cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|fnv|cga cgb cgc| |sov|av]|];
+       reflexivity|].
     (* Unlike every branch above, this one keeps [fn] abstract (it is
        *any* primitive name, not one literal), so the earlier
        [string_dec fn <lit>] tests do not reduce by computation the
        way they do once [subst] has replaced [fn] by a literal. They
-       are discharged instead from the [Hne1..Hne9] inequalities the
+       are discharged instead from the [Hne1..Hne10] inequalities the
        preceding destructs already produced. *)
     destruct (is_prim1_name fn) eqn:Hp1;
       [inversion Htrans; subst; simpl;
@@ -1236,6 +1309,16 @@ Proof.
        destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
        reflexivity|].
     destruct (string_dec fn "rpower") as [Heq|Hne15];
+      [inversion Htrans; subst; simpl; rewrite IH1, IH2;
+       destruct (real_eval rho re1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|fnv1|cg1a cg1b cg1c| |sov1|av1]|];
+       destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
+       reflexivity|].
+    destruct (string_dec fn "req") as [Heq|Hne16];
+      [inversion Htrans; subst; simpl; rewrite IH1, IH2;
+       destruct (real_eval rho re1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|fnv1|cg1a cg1b cg1c| |sov1|av1]|];
+       destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
+       reflexivity|].
+    destruct (string_dec fn "rlt") as [Heq|Hne17];
       [inversion Htrans; subst; simpl; rewrite IH1, IH2;
        destruct (real_eval rho re1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|fnv1|cg1a cg1b cg1c| |sov1|av1]|];
        destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
@@ -1545,6 +1628,41 @@ Proof.
   - (* RLam: [real_to_expr] gives it [None] unconditionally, like
        [RGlobalRef]/[RAppE]; [Htrans] is vacuous. *)
     discriminate Htrans.
+  - (* RLet: a genuine, non-vacuous binder -- not call-shaped, so
+       unlike [RGlobalRef]/[RAppE]/[RLam] this needs a real argument,
+       mirroring [RProjLet]'s own "last field" bullet with the
+       skip/[EFst] step dropped (an ordinary [let] projects nothing). *)
+    destruct (real_to_expr re1) as [e1'|] eqn:Hre1; [|discriminate].
+    destruct (real_to_expr re2) as [e2'|] eqn:Hre2; [|discriminate].
+    inversion Htrans; subst e.
+    destruct fuel as [|fuel']; [simpl in Hfuel; lia|].
+    simpl in Hfuel.
+    assert (Hd1 : (real_expr_depth re1 < fuel')%nat) by lia.
+    assert (Hd2 : (real_expr_depth re2 < fuel')%nat) by lia.
+    pose proof (IHre1 e1' eq_refl fuel' rho Hd1) as IH1.
+    simpl. rewrite IH1.
+    destruct (real_eval rho re1) as [v|]; [| reflexivity].
+    exact (IHre2 e2' eq_refl fuel' ((x, v) :: rho) Hd2).
+  - (* RIZR: same reflexivity-style shape as RSome above -- both sides
+       destruct [real_eval rho re] into the identical shapes and apply
+       the identical [prim_z_to_float], so every branch matches
+       syntactically once the IH is in. *)
+    destruct (real_to_expr re) as [e1|] eqn:Hre1; [|discriminate].
+    inversion Htrans; subst.
+    destruct fuel as [|fuel']; [simpl in Hfuel; lia|].
+    simpl in Hfuel.
+    assert (Hd1 : (real_expr_depth re < fuel')%nat) by lia.
+    simpl. rewrite (IHre e1 eq_refl fuel' rho Hd1).
+    destruct (real_eval rho re) as [[z|b|p1 p2|f|s pr bd ce|vs|rk1 rv1 rk2 rv2|cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|fnv|cga cgb cgc| |sov|av]|]; reflexivity.
+  - (* RPowN: same shape as RIZR, one level up ([pow_float] is also
+       shared verbatim between [real_eval] and [eval]). *)
+    destruct (real_to_expr re) as [e1|] eqn:Hre1; [|discriminate].
+    inversion Htrans; subst.
+    destruct fuel as [|fuel']; [simpl in Hfuel; lia|].
+    simpl in Hfuel.
+    assert (Hd1 : (real_expr_depth re < fuel')%nat) by lia.
+    simpl. rewrite (IHre e1 eq_refl fuel' rho Hd1).
+    destruct (real_eval rho re) as [[z|b|p1 p2|f|s pr bd ce|vs|rk1 rv1 rk2 rv2|cf1 cp1 cb1 cf2 cp2 cb2 cce cw|iv1|iv2|isv|fnv|cga cgb cgc| |sov|av]|]; reflexivity.
 Qed.
 
 (** [real_to_expr_ctx]: [real_to_expr] again, case for case, but
@@ -1574,6 +1692,7 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
           else if string_dec fn "rinv" then Some (EFDiv (EFConst 1%float) e1)
           else if string_dec fn "exp" then Some (EFExp e1)
           else if string_dec fn "ln" then Some (EFLn e1)
+          else if string_dec fn "iZR" then Some (EFOfZ e1)
           else if is_prim1_name fn then Some (EFPrim1 fn e1)
           else match qun_of_name fn with
                | Some op => Some (EQUn op e1)
@@ -1599,6 +1718,8 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
           else if string_dec fn "rmax" then Some (EFMax e1 e2)
           else if string_dec fn "rmin" then Some (EFMin e1 e2)
           else if string_dec fn "rpower" then Some (EFPow e1 e2)
+          else if string_dec fn "req" then Some (EFEq e1 e2)
+          else if string_dec fn "rlt" then Some (EFLt e1 e2)
           else match qop_of_name fn with
                | Some op => Some (EQOp op e1 e2)
                | None => None
@@ -1758,6 +1879,21 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
   | RLam x body =>
       match real_to_expr_ctx self siblings body with
       | Some b => Some (ELam x b)
+      | None => None
+      end
+  | RLet x e1 e2 =>
+      match real_to_expr_ctx self siblings e1, real_to_expr_ctx self siblings e2 with
+      | Some e1', Some e2' => Some (ELet x e1' e2')
+      | _, _ => None
+      end
+  | RIZR e1 =>
+      match real_to_expr_ctx self siblings e1 with
+      | Some e1' => Some (EFOfZ e1')
+      | None => None
+      end
+  | RPowN e1 n =>
+      match real_to_expr_ctx self siblings e1 with
+      | Some e1' => Some (EFPowN e1' n)
       | None => None
       end
   end.

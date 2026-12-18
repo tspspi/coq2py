@@ -857,6 +857,10 @@ Fixpoint print_expr (e : expr) : string :=
         ++ ",""lhs"":" ++ print_expr e1 ++ ",""rhs"":" ++ print_expr e2 ++ "}"
   | EQUn op e1 =>
       "{""tag"":""qun"",""op"":" ++ quote_string op ++ ",""value"":" ++ print_expr e1 ++ "}"
+  | EFOfZ e1 =>
+      "{""tag"":""foffz"",""value"":" ++ print_expr e1 ++ "}"
+  | EFPowN base nexp =>
+      "{""tag"":""fpown"",""base"":" ++ print_expr base ++ ",""n"":" ++ nat_to_string nexp ++ "}"
   end.
 
 (** Note: this [expr_fuel] is this module's own parser-recursion-depth
@@ -920,6 +924,8 @@ Fixpoint expr_fuel (e : expr) : nat :=
   | EFPrim1 _ e1 => S (expr_fuel e1)
   | EQOp _ e1 e2 => S (Nat.max (expr_fuel e1) (expr_fuel e2))
   | EQUn _ e1 => S (expr_fuel e1)
+  | EFOfZ e1 => S (expr_fuel e1)
+  | EFPowN base _ => S (expr_fuel base)
   end.
 
 (** Dispatch on the full fixed literal prefix of each constructor's
@@ -2336,8 +2342,38 @@ Fixpoint parse_expr (fuel : nat) (s : string) : option (expr * string) :=
             end
         | None => None
         end
+    | None =>
+    match expect "{""tag"":""foffz"",""value"":" s with
+    | Some s1 =>
+        match parse_expr fuel' s1 with
+        | Some (e1, s2) =>
+            match expect "}" s2 with
+            | Some s3 => Some (EFOfZ e1, s3)
+            | None => None
+            end
+        | None => None
+        end
+    | None =>
+    match expect "{""tag"":""fpown"",""base"":" s with
+    | Some s1 =>
+        match parse_expr fuel' s1 with
+        | Some (base, s2) =>
+            match expect ",""n"":" s2 with
+            | Some s3 =>
+                match parse_nat s3 with
+                | Some (nexp, s4) =>
+                    match expect "}" s4 with
+                    | Some s5 => Some (EFPowN base nexp, s5)
+                    | None => None
+                    end
+                | None => None
+                end
+            | None => None
+            end
+        | None => None
+        end
     | None => None
-    end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
+    end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end end
   end.
 
 Definition parse_expr_top (s : string) : option (expr * string) :=
@@ -2856,7 +2892,9 @@ Proof.
       | x body arr           (* EArrMap *)
       | fn e1                (* EFPrim1 *)
       | op e1 e2             (* EQOp *)
-      | op e1 ];             (* EQUn *)
+      | op e1                 (* EQUn *)
+      | e1                    (* EFOfZ *)
+      | base nexp ];          (* EFPowN *)
   destruct fuel as [| fuel']; simpl in Hfuel; try lia;
   simpl.
   - (* EConst *)
@@ -3683,6 +3721,21 @@ reflexivity.
     rewrite (parse_qstring_print op (is_qun_name_valid op Hvop)). simpl.
     repeat rewrite string_append_assoc.
     rewrite ((IHn (expr_fuel e1) Hlt1 e1 (le_n _)) Hv1 fuel' Hf1). reflexivity.
+  - (* EFOfZ *)
+    simpl in Hn.
+    assert (Hlt1 : (expr_fuel e1 < n)%nat) by lia.
+    assert (Hf1 : (expr_fuel e1 <= fuel')%nat) by lia.
+    repeat rewrite string_append_assoc.
+    rewrite ((IHn (expr_fuel e1) Hlt1 e1 (le_n _)) Hvalid fuel' Hf1). reflexivity.
+  - (* EFPowN *)
+    simpl in Hn.
+    assert (Hlt1 : (expr_fuel base < n)%nat) by lia.
+    assert (Hf1 : (expr_fuel base <= fuel')%nat) by lia.
+    repeat rewrite string_append_assoc.
+    rewrite ((IHn (expr_fuel base) Hlt1 base (le_n _)) Hvalid fuel' Hf1). simpl.
+    repeat rewrite string_append_assoc. simpl.
+    rewrite (parse_nat_print nexp "}"%char rest not_digit_rbrace not_minus_rbrace).
+    reflexivity.
 
   }
   intros e Hvalid fuel Hfuel rest.

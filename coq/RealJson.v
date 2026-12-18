@@ -1357,6 +1357,31 @@ Definition jname (fields : list (string * jvalue)) : option string :=
 (** * Reading a [Z] literal back out of its [Z0]/[Zpos]/[Zneg] +
     [XI]/[XO]/[XH] constructor encoding *)
 
+(** [nat_of_json]: a [nat] built from [coqc]'s own nested [S]/[O]
+    constructor applications -- confirmed by probe (G6 in the external
+    gaps register: a real-exponent [x ^ 2] extracts [pow0 x (S (S O))]).
+    Same recursive-constructor-walk shape as [positive_of_json] below,
+    one level simpler ([S] has exactly one successor shape, no
+    [XI]/[XO] split). *)
+Fixpoint nat_of_json (fuel : nat) (j : jvalue) : option nat :=
+  match fuel with
+  | O => None
+  | S fuel' =>
+  match j with
+  | JObject fs =>
+      match jwhat fs, jname fs, jfield fs "args" with
+      | Some "expr:constructor", Some "O", Some (JArray []) => Some O
+      | Some "expr:constructor", Some "S", Some (JArray [p]) =>
+          match nat_of_json fuel' p with
+          | Some p' => Some (S p')
+          | None => None
+          end
+      | _, _, _ => None
+      end
+  | _ => None
+  end
+  end.
+
 Fixpoint positive_of_json (fuel : nat) (j : jvalue) : option positive :=
   match fuel with
   | O => None
@@ -1896,6 +1921,23 @@ Fixpoint real_expr_of_json (self : option var) (siblings : list var) (types : li
               end
           | _, _ => None
           end
+      | Some "expr:let" =>
+          (* an ordinary local [let] -- [name]/[nameval]/[body], the
+             exact field triple confirmed by probe (G1 in the external
+             gaps register: a plain [let square := x*x in square+square]
+             extracts exactly this way). [RLet] is the first
+             *non-call-shaped, non-vacuous* new real_expr landed since
+             [RProjLet]; see RealIR.v's own header on it. *)
+          match jname fs, jfield fs "nameval", jfield fs "body" with
+          | Some x, Some namevalj, Some bodyj =>
+              match real_expr_of_json self siblings types fuel' namevalj,
+                    real_expr_of_json self siblings types fuel' bodyj
+              with
+              | Some e1, Some e2 => Some (RLet x e1 e2)
+              | _, _ => None
+              end
+          | _, _, _ => None
+          end
       | _ => None
       end
   | _ => None
@@ -1954,7 +1996,19 @@ with real_app_of_json (self : option var) (siblings : list var) (types : list (s
       if string_dec fname "iZR" then
         match z_of_json fuel' a with
         | Some z => Some (RFLit (float_of_Z z))
-        | None => None
+        | None =>
+            (* G3 in the external gaps register: [IZR k] with a
+               *variable* [k], not a literal -- [z_of_json] above only
+               ever succeeds on a literal, so this is the fallback,
+               parsing [a] as an ordinary (Z-producing) [real_expr]
+               and deferring the actual conversion to runtime via
+               [RIZR]/[EFOfZ]. Existing literal call sites are
+               unaffected: this arm is reached only when the literal
+               fast path above has already failed. *)
+            match real_expr_of_json self siblings types fuel' a with
+            | Some a' => Some (RIZR a')
+            | None => None
+            end
         end
       else if string_dec fname "q2R" then
         match rational_of_json fuel' a with
@@ -1967,6 +2021,41 @@ with real_app_of_json (self : option var) (siblings : list var) (types : list (s
         | None => None
         end
   | [a; b] =>
+      if string_dec fname "req_dec_T" then
+        (* G5 in the external gaps register: [Req_EM_T]/[Rlt_dec]
+           extract unqualified as exactly these two names (confirmed
+           by probe), applied to the two operands being compared --
+           renamed here, at the JSON-parsing boundary, onto the short
+           names [RealIR.v]'s [RApp2] dispatch recognizes ("req"/
+           "rlt"), the same move [qop_of_name] makes for the rational
+           operators, just one layer earlier (at parse time rather
+           than inside [real_eval]/[real_to_expr], since these two
+           names need no further type-based disambiguation the way
+           [resolve_intrinsic_name]'s "add0"-style suffix-stripping
+           does). *)
+        match real_expr_of_json self siblings types fuel' a, real_expr_of_json self siblings types fuel' b with
+        | Some a', Some b' => Some (RApp2 "req" a' b')
+        | _, _ => None
+        end
+      else if string_dec fname "rlt_dec" then
+        match real_expr_of_json self siblings types fuel' a, real_expr_of_json self siblings types fuel' b with
+        | Some a', Some b' => Some (RApp2 "rlt" a' b')
+        | _, _ => None
+        end
+      else if string_dec fname "pow0" then
+        (* G6 in the external gaps register: [Reals]' own [pow] is
+           [nat]-indexed ([pow r 0 = 1], [pow r (S n) = r * pow r n]),
+           and [n] is always a concrete, finite term built from [S]/
+           [O] (never a variable -- Coq's [nat] has no other
+           constructors), so [nat_of_json] either succeeds outright or
+           this genuinely isn't a [pow0] application this file
+           recognizes; there is no literal-vs-variable split to make
+           here the way [iZR] needed. *)
+        match real_expr_of_json self siblings types fuel' a, nat_of_json fuel' b with
+        | Some a', Some nexp => Some (RPowN a' nexp)
+        | _, _ => None
+        end
+      else
       match real_expr_of_json self siblings types fuel' a, real_expr_of_json self siblings types fuel' b with
       | Some a', Some b' => Some (RApp2 (resolve_intrinsic_name types fname) a' b')
       | _, _ => None
@@ -2040,28 +2129,73 @@ with real_case_of_json (self : option var) (siblings : list var) (types : list (
               | Some (JObject patfs), Some bodyj =>
                   match jfield patfs "argnames" with
                   | Some (JArray args) =>
-                      (** Several bound fields become nested
-                          [RProjLet]s over the same scrutinee, which
-                          is exactly what the [let] means. The
-                          scrutinee is therefore re-evaluated once per
-                          bound field; that is free in every case
-                          observed (it is a variable), and harmless in
-                          general since evaluation here is pure and
-                          deterministic, so the value cannot differ.
+                      (** Several bound fields -- a genuine [expr]-
+                          level duplication risk, not just a printer
+                          cosmetic (G2 in the external gaps register:
+                          a destructuring [let] over a recursive call
+                          doubled the recursion per bound field,
+                          exponential in the caller's own recursion
+                          depth, confirmed directly -- 22 levels took
+                          4.8s where the structural recursion itself
+                          is O(n)). Binding the scrutinee ONCE via
+                          [RLet], then projecting every field from a
+                          cheap [RRel] lookup instead of re-embedding
+                          the scrutinee per field, fixes the
+                          duplication at its actual source (the
+                          [real_expr] this file builds, not merely how
+                          [PyPrint.v] renders it).
+
+                          The temp name is [bind1]'s own -- one of
+                          *this pattern's own bound names*, not a
+                          synthesized one -- so there is nothing new
+                          to prove free of capture: every name Coq's
+                          own elaborator could have bound in [body]
+                          that isn't one of [args] is untouched, and
+                          [bind1] itself is rebound to its *own*,
+                          correctly-projected value as the very last
+                          step (processed last in [binds ++ [bind1]],
+                          which the outermost-first evaluation order
+                          [fold_right] builds makes the last thing
+                          evaluated before [body] runs), so nothing
+                          ever reads the temp's transient whole-
+                          scrutinee value once its own name has its
+                          real, final meaning. [RLet]/[RProjLet] are
+                          both already proven in RealIR.v; this is a
+                          different, better *tree built from them* at
+                          parse time, needing no new proof at all.
+
                           An all-["_"] pattern binds nothing and is
                           *not* accepted: dropping the match outright
                           would succeed where the original is stuck on
                           a wrong-shaped scrutinee. *)
                       match find_record_fields 0 args with
+                      | Some [(x, nskip, last)] =>
+                          (* exactly one bound field: the original
+                             [RProjLet] already evaluates [scrutinee]
+                             exactly once, so there is nothing to fix
+                             and wrapping it would only add a useless
+                             extra [RLet] layer -- confirmed to matter
+                             byte-for-byte, not just stylistically:
+                             examples/NaturalCoq.v's own [mix_b]
+                             instance check is built against this
+                             exact single-field shape. *)
+                          match real_expr_of_json self siblings types fuel' bodyj with
+                          | Some b => Some (RProjLet nskip last x scrutinee b)
+                          | None => None
+                          end
                       | Some (bind1 :: binds) =>
                           match real_expr_of_json self siblings types fuel' bodyj with
                           | Some b =>
-                              Some (fold_right
-                                      (fun nb acc =>
-                                         match nb with
-                                         | (x, nskip, last) => RProjLet nskip last x scrutinee acc
-                                         end)
-                                      b (bind1 :: binds))
+                              match bind1 with
+                              | (tmp, _, _) =>
+                                  Some (RLet tmp scrutinee
+                                          (fold_right
+                                             (fun nb acc =>
+                                                match nb with
+                                                | (x, nskip, last) => RProjLet nskip last x (RRel tmp) acc
+                                                end)
+                                             b (binds ++ [bind1])%list))
+                              end
                           | None => None
                           end
                       | _ => None
@@ -2080,6 +2214,20 @@ with real_case_of_json (self : option var) (siblings : list var) (types : list (
           | Some (JObject p1), Some b1, Some (JObject p2), Some b2 =>
               match jname p1, jfield p1 "argnames", jname p2, jfield p2 "argnames" with
               | Some "True", Some (JArray []), Some "False", Some (JArray []) =>
+                  match real_expr_of_json self siblings types fuel' b1, real_expr_of_json self siblings types fuel' b2 with
+                  | Some t, Some e => Some (RIfBool scrutinee t e)
+                  | _, _ => None
+                  end
+              | Some "Left", Some (JArray []), Some "Right", Some (JArray []) =>
+                  (* G5 in the external gaps register: a decidable
+                     comparison ([Req_EM_T]/[Rlt_dec]) matched via its
+                     [sumbool]'s own [left]/[right] constructors
+                     (payload is an erased proof term, hence 0 args on
+                     both, same as [True]/[False]) -- an alternate
+                     spelling of exactly the same 2-way boolean
+                     dispatch [RIfBool] already is, so no new
+                     real_expr/proof is needed: just recognizing the
+                     constructor pair. *)
                   match real_expr_of_json self siblings types fuel' b1, real_expr_of_json self siblings types fuel' b2 with
                   | Some t, Some e => Some (RIfBool scrutinee t e)
                   | _, _ => None

@@ -245,9 +245,26 @@ let write_file (path : string) (contents : string) : unit =
   let oc = open_out_bin path in
   output_string oc contents; close_out oc
 
+(* The consumer-setup note from the external gaps register: [--out]
+   used to require the directory to already exist, failing with a raw
+   [Sys_error] otherwise -- not an unsupported-definition or
+   translation-semantic failure, just an unhelpful crash. Precreated
+   here (recursively, Stdlib-only, no new library dependency) so the
+   first run against a fresh output location just works; [--check]
+   does *not* call this, since a missing directory there is itself
+   the thing being reported (every file under it is "MISSING"). *)
+let rec mkdir_p (dir : string) : unit =
+  if dir = "" || dir = "." || dir = "/" || Sys.file_exists dir then ()
+  else begin
+    mkdir_p (Filename.dirname dir);
+    if not (Sys.file_exists dir) then
+      (try Sys.mkdir dir 0o755 with Sys_error _ -> ())
+  end
+
 let run_batch ~(module_path : string) ~(outdir : string) ~(source : string option)
     ~(commit : string option) ~(date : string option) ~(check : bool)
     (targets : string list) : unit =
+  if not check then mkdir_p outdir;
   let module_json = read_file module_path in
   let module_name = Filename.basename module_path in
   let module_digest = Digest.to_hex (Digest.string module_json) in

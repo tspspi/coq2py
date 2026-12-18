@@ -109,7 +109,9 @@ Inductive pyexpr : Type :=
   | PArrMap (x : var) (body arr : pyexpr)
   | PFPrim1 (fn : var) (e : pyexpr)
   | PQOp (op : var) (e1 e2 : pyexpr)
-  | PQUn (op : var) (e : pyexpr).
+  | PQUn (op : var) (e : pyexpr)
+  | PFOfZ (e : pyexpr)
+  | PFPowN (base : pyexpr) (n : nat).
 
 
 Inductive pyvalue : Type :=
@@ -587,6 +589,16 @@ Fixpoint peval (fuel : nat) (rho : pyenv) (e : pyexpr) : option pyvalue :=
       match peval fuel' rho e1 with
       | Some v1 => pqun_values op v1
       | None => None
+      end
+  | PFOfZ e1 =>
+      match peval fuel' rho e1 with
+      | Some (PVZ z) => Some (PVFloat (prim_z_to_float z))
+      | _ => None
+      end
+  | PFPowN base n =>
+      match peval fuel' rho base with
+      | Some (PVFloat f) => Some (PVFloat (pow_float f n))
+      | _ => None
       end
   | PArrMap x body arr =>
       match peval fuel' rho arr with

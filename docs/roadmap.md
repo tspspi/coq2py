@@ -2214,3 +2214,171 @@ formulas: a module that drags in `ClassicalDedekindReals` is now read
 in well under a second rather than tens of minutes. The raised stack
 limit is still required for megabyte modules, since the recursive
 descent is not tail-recursive.
+
+## Second downstream gap register (2026-12-17): ordinary `let`, variable `IZR`, nat-exponent `pow`, decidable guards, and a genuine duplication bug
+
+A second theory project, built on top of the batch-extraction workflow
+above, logged eight gaps (`G1`-`G8`) from real extraction attempts
+against its own formulas. Three were residual-trust-boundary
+observations the project itself correctly diagnosed as not recognizer
+bugs (`G7`/`G8`: Coq's `asin`/`acos`/`sqrt` are *total* extensions —
+`sqrt(-1) = 0` under `vm_compute` — while Python's `math` module raises
+on the same input; this is the documented CPython/float boundary, not a
+defect in `translate_preserves_semantics`). Five were genuine recognizer
+gaps or a genuine duplication bug, all confirmed by a fresh probe before
+fixing and all re-verified numerically after:
+
+- **G1, an ordinary local `let`.** The recognizer handled exactly six
+  JSON node shapes (`apply`/`case`/`constructor`/`global`/`lambda`/
+  `rel`) and had no `expr:let` case at all, confirmed by grep before
+  touching anything. `RLet (x : var) (e1 e2 : real_expr)` lands
+  directly on `Lang.v`'s own, already-proven `ELet` — no core-language
+  change needed, since `ELet` already existed end to end. Unlike
+  `RGlobalRef`/`RAppE`/`RLam` (call-shaped, `None` by construction),
+  `RLet` is a genuine, non-vacuous binder, mirroring `RProjLet`'s own
+  "last field" bullet with the skip/`EFst` step dropped.
+- **G3, a variable (not literal) argument to `IZR`.** `z_of_json`'s
+  existing literal fast path (constant-folding `IZR 5` straight to an
+  `RFLit`) only ever succeeds on a literal; a variable `IZR k` was
+  simply rejected. `RIZR (e : real_expr)` is the fallback, landing on
+  a new `EFOfZ` built from a new axiom, `prim_z_to_float : Z -> float`
+  (same honestly-scoped category as `prim_exp`/`prim_pow`, realized to
+  OCaml's own `float_of_int` since `Z` is already native `int` under
+  this project's realizer). One real subtlety found only by testing an
+  eta-reduced declaration end to end (`Definition izr_var k := IZR k`,
+  which Coq's own extraction contracts to a bare `expr:global "iZR"`):
+  the module linker's own alias-arity machinery reconstructs a plain
+  `RApp1 "iZR" (RRel "a")` term directly, bypassing the JSON-level
+  literal-vs-fallback dispatch entirely, so "iZR" also had to be wired
+  into `real_eval`/`real_to_expr`/`real_to_expr_ctx`'s *generic* RApp1
+  dispatch (a new `VZ`-shaped match arm in `real_eval`, since every
+  prior RApp1 target was `VBool`/`VPair`/`VFloat`), not just the
+  JSON-parsing special case. Caught before shipping, not after: the
+  first version of this fix declared `prim_z_to_float` as an axiom
+  with no `Extract Constant` realizer at all, which would have crashed
+  at runtime the moment anything called it — found by checking
+  `Extract.v` directly rather than assuming the axiom alone was enough.
+- **G6, a natural-exponent real power.** `(x : R) ^ 2` extracts as
+  `pow0 x (S (S O))` — Reals' own `pow`, nat-indexed, the exponent
+  built from nested `S`/`O` constructors, confirmed by probe. `x * x`
+  (the `rmult` path) already worked; only the `pow0` spelling was
+  missing. `EFPowN (base : expr) (n : nat)` computes by a real Gallina
+  `Fixpoint` structured identically to `Reals`' own `pow` (`pow r (S n)
+  = r * pow r n`) — no axiom, since it is pure structural recursion
+  over an already-finite `nat` baked into the term (the same shape
+  `ERepeat`'s own count already has). `nat_of_json` decodes the
+  `S`/`O` tree, mirroring `positive_of_json`'s existing style exactly.
+- **G5, decidable real comparisons (`Req_EM_T`/`Rlt_dec`).** These
+  extract as `req_dec_T`/`rlt_dec` applied to two operands, matched
+  via the `sumbool` they return (`Left`/`Right`, 0-ary constructors,
+  payload an erased proof term — the same shape `True`/`False`
+  already is), confirmed by probe. `Left`/`Right` is recognized as a
+  second spelling of the identical 2-way boolean dispatch `RIfBool`
+  already is — no new `real_expr` or proof needed for the match
+  itself. The comparisons `req`/`rlt` reuse `Lang.v`'s already-proven
+  `EFEq`/`EFLt` directly (both already existed; only the recognizer
+  name mapping was missing). One real bug found only by testing, not
+  by reasoning about it in advance: `resolve_intrinsic_name` (the
+  existing "add0"→"add" disambiguation mechanism) does *not* rename
+  "req_dec_T"→"req" — it was never asked to, since that mechanism is
+  for numeral-suffix collisions, not for renaming unrelated names — so
+  the first version of this fix silently never fired (`fn` stayed
+  "req_dec_T" all the way through, never matching the new "req"
+  branches). Fixed by renaming at the JSON-parsing boundary instead,
+  the same move `qop_of_name` already makes for the rational operators,
+  one layer earlier.
+- **G2, a genuine duplication bug — and one of its two sources was
+  this project's own code.** The register's own evidence (`4.8s` for
+  a 22-element list that should be a trivial O(n) sum) pointed at a
+  destructuring `let` over a recursive call. Reproduced directly: the
+  prior session's `RProjLet`-chain desugaring for a multi-field
+  destructuring `let` rebuilt a *separate copy* of the scrutinee's own
+  translated `expr` subtree once per bound field, so `eval` itself —
+  not merely the printer — re-ran the whole recursive call once per
+  field, compounding per level of recursion (confirmed: 22 levels at
+  4.8s, consistent with the O(2^n) the duplication predicts). Fixed by
+  binding the scrutinee once via the newly-landed `RLet`, then
+  projecting every field from a cheap `RRel` lookup instead of
+  re-embedding the scrutinee per field. The temp name is reused from
+  the pattern's *own* first bound field name (not a synthesized one),
+  processed last via a `binds ++ [bind1]` reorder, so there is no
+  capture question to prove free of: every name Coq's own elaborator
+  bound that isn't one of this pattern's own fields is untouched, and
+  the field whose name doubles as the temp is rebound to its own,
+  correctly-projected value as the very last step before the body
+  runs. `RLet`/`RProjLet` are both already proven in `RealIR.v`, so
+  this is a different, better *tree built from them* at parse time,
+  needing no new proof at all — confirmed: `RealJson.v` compiled on
+  the first attempt after this change. The single-bound-field case
+  (already handled correctly before, no duplication possible with only
+  one field) is left exactly as it was, both for simplicity and
+  because `examples/NaturalCoq.v`'s own `mix_b` instance check is
+  built against that exact shape.
+
+  A second, independent source of the *same* symptom was found while
+  chasing this one, predating all of this session's work:
+  `PyPrint.v`'s own rendering of `PListMatch`/`PCase`/`POptionMatch`
+  re-embeds `py_expr scrutinee` two or three times in the *printed
+  text* — so even a single-occurrence `expr`-level match, with no
+  destructuring `let` involved at all, ran its own scrutinee two or
+  three times at the *Python* level once printed, the exact mechanism
+  the register's own "earlier projection diagnosis" names directly
+  (`cc_transform_rows`, an option match over a recursive tail). Since
+  `PyPrint.v` is the project's own explicitly-unproven layer
+  (`docs/duality.md`), fixing this needed no new Gallina proof at all,
+  only a differential check that the *value* computed is unchanged:
+  each of the three now binds its scrutinee once, to a reserved name
+  (`_lm_s`/`_cm_s`/`_om_s`, safe for the same reason `PArrMap2`'s own
+  `_bc_a`/`_bc_b` already are — `py_expr` only ever runs on a tree
+  `PyRename.v`'s own pass has already alpha-renamed every real
+  identifier away from), and every other use reads that cheap name
+  instead. Confirmed directly, not merely argued: a recursive
+  option-match sum over 500 elements, which previously would have hit
+  the same `O(2^n)` wall, now runs in under half a millisecond and
+  only stops scaling at Python's own (separate, pre-existing, already
+  out of scope per the register's own `flat disk recursion` entry)
+  default recursion limit around 2000-3000 elements — a stack-depth
+  boundary, not an exponential one.
+
+  All twelve previously-landed probe targets stayed byte-identical
+  through both fixes (neither touches a construct any of them
+  exercises); the twelve project examples that *do* exercise
+  list/option/case match now print different (shorter, single-
+  evaluation) Python text, confirmed still correct by actually running
+  it, which is the standard this project holds printer changes to
+  rather than a byte-identity one (`PyPrint.v` carries no round-trip
+  theorem to preserve).
+
+- **A trivial driver bug, also reported.** `--out` on a directory that
+  did not yet exist crashed with a raw, uncaught `Sys_error` rather
+  than a helpful message. `mkdir_p`, Stdlib-only (no new library
+  dependency), now precreates the output directory before a normal
+  `--batch` run; `--check` does not call it, since a missing directory
+  there is itself the thing `--check` is supposed to report.
+
+`Print Assumptions` on all six headline theorems: exactly one new
+entry, `prim_z_to_float : Z -> float`, in the same declared category as
+every other float-conversion axiom; nothing else changed. Full
+regression (`test`/`examples`/`physics`/`wave_sim_vec`/
+`stencil2d_check`) green throughout, including after the printer
+change, which this file's own standing methodology does not let slide
+on "it still type-checks" — every fix above was checked by actually
+running the generated Python, not merely by the Coq side accepting it.
+
+**G4, explicitly scoped out, with the actual reason named rather than
+asserted.** A user-declared custom N-constructor variant (e.g.
+`identity | shift (k : Z) | scale (k : Z)`) is representable as a
+tagged pair (`VPair (VZ tag) payload`, exactly the encoding the
+rational pair already uses) with no new `value` shape and a match
+built entirely from already-proven `expr` constructs (`EFst`/`ESnd`/
+`ELet`/comparisons) — the actual hard part is not the value
+representation, it is that `real_expr_of_json`'s whole mutual-
+recursion family only ever carries `types` (a name→type assoc) past
+its boundary, never the full `decl:ind` list a constructor's own
+*declaration-order tag index* requires, and threading that through
+every one of the family's ~15 call sites is a structural change on
+the same scale as the module-linker's own `pm`/`pl` threading, not a
+contained one. Recorded here as genuinely deferred, not quietly
+dropped: the encoding choice is already designed and written down
+above, so landing it later is "thread one more parameter", not
+"design a new feature".

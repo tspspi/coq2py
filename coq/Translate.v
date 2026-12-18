@@ -108,6 +108,8 @@ Fixpoint translate (e : expr) : pyexpr :=
   | EFPrim1 fn e1 => PFPrim1 fn (translate e1)
   | EQOp op e1 e2 => PQOp op (translate e1) (translate e2)
   | EQUn op e1 => PQUn op (translate e1)
+  | EFOfZ e1 => PFOfZ (translate e1)
+  | EFPowN base n => PFPowN (translate base) n
   end.
 
 (** [VClosure] embeds a captured [env], so translating a closure needs to
@@ -644,7 +646,9 @@ Proof.
       | x body arr                  (* EArrMap *)
       | fn e1                       (* EFPrim1 *)
       | op e1 e2                    (* EQOp *)
-      | op e1 ];                    (* EQUn *)
+      | op e1                       (* EQUn *)
+      | e1                          (* EFOfZ *)
+      | base n ];                   (* EFPowN *)
     simpl.
     + (* EConst *) reflexivity.
     + (* EBool *) reflexivity.
@@ -924,4 +928,8 @@ Proof.
     + (* EQUn *) rewrite (IHfuel e1 rho).
       destruct (eval fuel' rho e1) as [v1|]; [| reflexivity].
       simpl. apply qun_values_translate.
+    + (* EFOfZ *) rewrite (IHfuel e1 rho).
+      destruct (eval fuel' rho e1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|rn1|cg1a cg1b cg1c| |sov1|av1]|]; reflexivity.
+    + (* EFPowN *) rewrite (IHfuel base rho).
+      destruct (eval fuel' rho base) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|rn1|cg1a cg1b cg1c| |sov1|av1]|]; reflexivity.
 Qed.

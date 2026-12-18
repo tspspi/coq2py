@@ -483,6 +483,28 @@ Definition is_prim1_name (fn : var) : bool :=
   existsb (fun s => if string_dec fn s then true else false)
     ["sin"; "cos"; "tan"; "asin"; "acos"; "atan"; "sinh"; "cosh"; "tanh"]%list.
 
+(** [prim_z_to_float]: converts an exact [Z] to the nearest-representable
+    [float] -- the realization an [IZR k] call needs when [k] is a
+    runtime value rather than a literal Coq could fold at JSON-parse
+    time (see [RealIR.v]'s [RIZR]). Same honestly-scoped axiom
+    category as [prim_exp]/[prim_ln]/[prim_pow]: [PrimFloat] has no Z
+    primitive, and this claims nothing about the result beyond being
+    a function of [z]. *)
+Axiom prim_z_to_float : Z -> float.
+
+(** [pow_float]: repeated multiplication, structured identically to
+    the Reals library's own [pow] ([pow r 0 = 1], [pow r (S n) = r *
+    pow r n]) -- a real Gallina [Fixpoint], not an axiom, since it is
+    pure structural recursion over an already-finite [nat] baked into
+    the term (the same "a literal count carried directly in the
+    constructor, not an [expr]" shape [ERepeat]'s own [n : nat]
+    argument already has). *)
+Fixpoint pow_float (f : float) (n : nat) : float :=
+  match n with
+  | O => 1%float
+  | S n' => PrimFloat.mul f (pow_float f n')
+  end.
+
 Definition prim1_apply (fn : var) (f : float) : option float :=
   if string_dec fn "sin" then Some (prim_sin f)
   else if string_dec fn "cos" then Some (prim_cos f)
@@ -563,7 +585,9 @@ Inductive expr : Type :=
   | EArrMap (x : var) (body arr : expr)
   | EFPrim1 (fn : var) (e : expr)
   | EQOp (op : var) (e1 e2 : expr)
-  | EQUn (op : var) (e : expr).
+  | EQUn (op : var) (e : expr)
+  | EFOfZ (e : expr)
+  | EFPowN (base : expr) (n : nat).
 
 (** A value is now possibly a function: [VClosure self param body cenv]
     is [fun param => body] (or, if [self = Some f], the same but with
@@ -1080,6 +1104,16 @@ Fixpoint eval (fuel : nat) (rho : env) (e : expr) : option value :=
       | Some v1 => qun_values op v1
       | None => None
       end
+  | EFOfZ e1 =>
+      match eval fuel' rho e1 with
+      | Some (VZ z) => Some (VFloat (prim_z_to_float z))
+      | _ => None
+      end
+  | EFPowN base n =>
+      match eval fuel' rho base with
+      | Some (VFloat f) => Some (VFloat (pow_float f n))
+      | _ => None
+      end
   | EArrMap x body arr =>
       match eval fuel' rho arr with
       | Some (VArray vs) =>
@@ -1254,4 +1288,6 @@ Fixpoint expr_idents_valid (is_valid_ident : var -> bool) (e : expr) : bool :=
       andb (is_qop_name op)
         (andb (expr_idents_valid is_valid_ident e1) (expr_idents_valid is_valid_ident e2))
   | EQUn op e1 => andb (is_qun_name op) (expr_idents_valid is_valid_ident e1)
+  | EFOfZ e1 => expr_idents_valid is_valid_ident e1
+  | EFPowN base _ => expr_idents_valid is_valid_ident base
   end.
