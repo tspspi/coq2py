@@ -2382,3 +2382,15 @@ contained one. Recorded here as genuinely deferred, not quietly
 dropped: the encoding choice is already designed and written down
 above, so landing it later is "thread one more parameter", not
 "design a new feature".
+
+### Natural-power extraction name collisions
+
+Reals.pow does not always extract as pow0. A Coquelicot-adjacent module
+containing Nat.pow and Pos.pow extracts the real operation as pow1; a
+hard-coded pow0 test therefore rejects otherwise supported real squares.
+The reader now strips extraction digit suffixes and checks the exact
+R -> nat -> R declaration signature before decoding a closed S/O exponent.
+Nat.pow, Pos.pow, real-exponent powers, unknown declarations and variable
+natural exponents do not enter this branch. Existing RPowN semantics and
+the translation proof are unchanged. See runtime/check_power_names.py for
+end-to-end official-JSON and incompatible-type regression checks.

@@ -1614,6 +1614,21 @@ Definition lookup_decl_type (types : list (string * jvalue)) (n : string) : opti
      | (n', t) :: rest => if string_dec n n' then Some t else go rest
      end) types.
 
+(** Extraction disambiguates [Reals.pow] against nat/positive powers.
+    Match the complete ground signature, not a particular numeric suffix. *)
+Definition is_real_nat_power_name (types : list (string * jvalue)) (fname : string) : bool :=
+  if string_dec (strip_trailing_digits fname) "pow" then
+    match lookup_decl_type types fname with
+    | Some (JObject fs) =>
+        match jwhat fs, jfield fs "left", jfield fs "right" with
+        | Some "type:arrow", Some l, Some r =>
+            andb (jtype_is_glob "r" l) (jtype_is_unop "nat" "r" r)
+        | _, _, _ => false
+        end
+    | _ => false
+    end
+  else false.
+
 (** Resolve a real call's own name against the module's declaration
     table: if, after stripping any trailing digit suffix, it matches
     one of this project's known intrinsic base names *and* this exact
@@ -2042,15 +2057,10 @@ with real_app_of_json (self : option var) (siblings : list var) (types : list (s
         | Some a', Some b' => Some (RApp2 "rlt" a' b')
         | _, _ => None
         end
-      else if string_dec fname "pow0" then
-        (* G6 in the external gaps register: [Reals]' own [pow] is
-           [nat]-indexed ([pow r 0 = 1], [pow r (S n) = r * pow r n]),
-           and [n] is always a concrete, finite term built from [S]/
-           [O] (never a variable -- Coq's [nat] has no other
-           constructors), so [nat_of_json] either succeeds outright or
-           this genuinely isn't a [pow0] application this file
-           recognizes; there is no literal-vs-variable split to make
-           here the way [iZR] needed. *)
+      else if is_real_nat_power_name types fname then
+        (* Only closed natural exponents decode here. Variable exponents
+           remain outside this recognized fragment. The declaration's
+           R -> nat -> R signature excludes nat/positive homonyms. *)
         match real_expr_of_json self siblings types fuel' a, nat_of_json fuel' b with
         | Some a', Some nexp => Some (RPowN a' nexp)
         | _, _ => None
