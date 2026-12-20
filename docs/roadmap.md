@@ -2410,3 +2410,15 @@ implementations, which need not lie in the recognized fragment. Typed
 R -> R -> sumbool declaration checks now normalize all three decision names,
 including extraction suffixes, for linking and first-class aliases as well as
 direct call sites. Linked helper/alias regressions exercise that route.
+
+### Constructor-numeral native integer bound
+
+The64-bit OCaml executable currently realizes Coq positive/Z with native int.
+Constructor-encoded literals whose absolute value exceeds2^62-1 previously
+wrapped while the reader built XI/XO nodes, producing wrong signs or zero
+denominators. The reader now bounds the child BEFORE doubling and rejects an
+oversized numeral. The successful shift's bound is proved in Coq. This is a
+scoped rejection policy for constructor literals, not arbitrary-size integer
+arithmetic or an audit of every JSON numeric path. runtime/check_literal_bounds.py
+checks both accepted boundary signs, oversized real numerators/denominators and
+exact real binary-power encodings whose integer mantissas stay within range.

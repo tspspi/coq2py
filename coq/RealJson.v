@@ -1382,6 +1382,25 @@ Fixpoint nat_of_json (fuel : nat) (j : jvalue) : option nat :=
   end
   end.
 
+(** [ExtrOcamlZInt] realizes positive/Z with a signed63-bit native int
+    on the supported64-bit executable backend. Check BEFORE doubling:
+    testing a wrapped result would already have lost the source numeral. *)
+Definition bounded_positive_shift_at (limit : Z) (odd : bool) (p : positive) : option positive :=
+ if Z.leb (Zpos p) limit then Some (if odd then xI p else xO p) else None.
+Lemma bounded_positive_shift_at_bound : forall limit odd p result,
+ bounded_positive_shift_at limit odd p = Some result -> (Zpos result <= 2 * limit + 1)%Z.
+Proof.
+ intros limit odd p result H; unfold bounded_positive_shift_at in H.
+ destruct (Z.leb (Zpos p) limit) eqn:E; [|discriminate].
+ apply Z.leb_le in E; destruct odd; injection H as <-.
+ - rewrite (Pos2Z.inj_xI p); lia.
+ - rewrite (Pos2Z.inj_xO p); lia.
+Qed.
+Definition bounded_positive_shift := bounded_positive_shift_at 2305843009213693951%Z.
+Lemma bounded_positive_shift_bound : forall odd p result,
+ bounded_positive_shift odd p = Some result -> (Zpos result <= 4611686018427387903)%Z.
+Proof. exact (bounded_positive_shift_at_bound 2305843009213693951%Z). Qed.
+
 Fixpoint positive_of_json (fuel : nat) (j : jvalue) : option positive :=
   match fuel with
   | O => None
@@ -1392,12 +1411,12 @@ Fixpoint positive_of_json (fuel : nat) (j : jvalue) : option positive :=
       | Some "expr:constructor", Some "XH", Some (JArray []) => Some xH
       | Some "expr:constructor", Some "XO", Some (JArray [p]) =>
           match positive_of_json fuel' p with
-          | Some p' => Some (xO p')
+          | Some p' => bounded_positive_shift false p'
           | None => None
           end
       | Some "expr:constructor", Some "XI", Some (JArray [p]) =>
           match positive_of_json fuel' p with
-          | Some p' => Some (xI p')
+          | Some p' => bounded_positive_shift true p'
           | None => None
           end
       | _, _, _ => None
