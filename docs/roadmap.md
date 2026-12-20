@@ -2422,3 +2422,13 @@ scoped rejection policy for constructor literals, not arbitrary-size integer
 arithmetic or an audit of every JSON numeric path. runtime/check_literal_bounds.py
 checks both accepted boundary signs, oversized real numerators/denominators and
 exact real binary-power encodings whose integer mantissas stay within range.
+
+### Closed real powers in linked bodies
+
+The typed R -> nat -> R power recognizer also classifies the stdlib power
+body as intrinsic during dependency closure. Direct powers already emitted,
+but a helper containing one previously caused the linker to pull in the
+unsupported recursive stdlib implementation. Closed exponents still use the
+existing real-power IR. Variable exponents and wrong/missing declaration
+types remain rejected. runtime/check_power_closure.py exercises the actual
+helper path and those rejection boundaries using official Coq JSON.

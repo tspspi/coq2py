@@ -2600,8 +2600,9 @@ Definition in_names (n : string) (ns : list string) : bool :=
   List.existsb (fun s => if string_dec n s then true else false) ns.
 
 Definition is_intrinsic_name (types : list (string * jvalue)) (n : string) : bool :=
-  orb (in_names (resolve_intrinsic_name types n) intrinsic_base_names)
-      (in_names (strip_trailing_digits n) intrinsic_base_names).
+  orb (is_real_nat_power_name types n)
+      (orb (in_names (resolve_intrinsic_name types n) intrinsic_base_names)
+           (in_names (strip_trailing_digits n) intrinsic_base_names)).
 
 (** Zero-argument constants. A real [Definition scale_factor : Z := 7.]
     extracts as a [decl:term] whose [value] is an [expr:lambda] with an
