@@ -684,6 +684,7 @@ Fixpoint real_eval (rho : env) (re : real_expr) {struct re} : option value :=
           else if string_dec fn "rpower" then Some (VFloat (prim_pow f1 f2))
           else if string_dec fn "req" then Some (VBool (PrimFloat.eqb f1 f2))
           else if string_dec fn "rlt" then Some (VBool (PrimFloat.ltb f1 f2))
+          else if string_dec fn "rle" then Some (VBool (PrimFloat.leb f1 f2))
           else None
       | _, _ => None
       end
@@ -871,6 +872,7 @@ Fixpoint real_to_expr (re : real_expr) : option expr :=
           else if string_dec fn "rpower" then Some (EFPow e1 e2)
           else if string_dec fn "req" then Some (EFEq e1 e2)
           else if string_dec fn "rlt" then Some (EFLt e1 e2)
+          else if string_dec fn "rle" then Some (EFLe e1 e2)
           else match qop_of_name fn with
                | Some op => Some (EQOp op e1 e2)
                | None => None
@@ -1323,6 +1325,11 @@ Proof.
        destruct (real_eval rho re1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|fnv1|cg1a cg1b cg1c| |sov1|av1]|];
        destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
        reflexivity|].
+    destruct (string_dec fn "rle") as [Heq|Hne18];
+      [inversion Htrans; subst; simpl; rewrite IH1, IH2;
+       destruct (real_eval rho re1) as [[z1|b1|p1a p1b|f1|s1 pr1 bd1 ce1|vs1|rk1a rv1a rk1b rv1b|cf1a cp1a cb1a cf1b cp1b cb1b cce1 cw1|iv1a|iv1b|isv1|fnv1|cg1a cg1b cg1c| |sov1|av1]|];
+       destruct (real_eval rho re2) as [[z2|b2|p2a p2b|f2|s2 pr2 bd2 ce2|vs2|rk2a rv2a rk2b rv2b|cf2a cp2a cb2a cf2b cp2b cb2b cce2 cw2|iv2a|iv2b|isv2|fnv2|cg2a cg2b cg2c| |sov2|av2]|];
+       reflexivity|].
     destruct (qop_of_name fn) as [op|] eqn:Hq;
       [inversion Htrans; subst; simpl; rewrite Hq, IH1, IH2;
        destruct (real_eval rho re1) as [v1|]; [|reflexivity];
@@ -1720,6 +1727,7 @@ Fixpoint real_to_expr_ctx (self : option var) (siblings : list var) (re : real_e
           else if string_dec fn "rpower" then Some (EFPow e1 e2)
           else if string_dec fn "req" then Some (EFEq e1 e2)
           else if string_dec fn "rlt" then Some (EFLt e1 e2)
+          else if string_dec fn "rle" then Some (EFLe e1 e2)
           else match qop_of_name fn with
                | Some op => Some (EQOp op e1 e2)
                | None => None

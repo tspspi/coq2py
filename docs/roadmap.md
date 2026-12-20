@@ -2394,3 +2394,19 @@ Nat.pow, Pos.pow, real-exponent powers, unknown declarations and variable
 natural exponents do not enter this branch. Existing RPowN semantics and
 the translation proof are unchanged. See runtime/check_power_names.py for
 end-to-end official-JSON and incompatible-type regression checks.
+
+### Decidable real less-or-equal
+
+Coq's Rle_dec extracts as rle_dec, which was missing from the real comparison
+recognizer even though EFLe and its float/Python semantics already existed.
+The reader now maps that decision to rle; both real translation paths use EFLe,
+and the real evaluation correspondence proof includes the same comparison.
+No IR constructor or axiom is added. runtime/check_real_comparisons.py checks
+official JSON, unchanged batch regeneration and equality/negative/zero cases
+alongside the existing real less-than/equality and integer less-or-equal paths.
+Linked bodies also need these decisions classified as intrinsics; otherwise
+the module linker tries to translate their standard-library proof-decision
+implementations, which need not lie in the recognized fragment. Typed
+R -> R -> sumbool declaration checks now normalize all three decision names,
+including extraction suffixes, for linking and first-class aliases as well as
+direct call sites. Linked helper/alias regressions exercise that route.

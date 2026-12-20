@@ -1644,7 +1644,20 @@ Definition is_real_nat_power_name (types : list (string * jvalue)) (fname : stri
     single ground type to check against, and never observed to
     collide) or [RSelf]/[RCall]'s own names (resolved separately, via
     [self]/[siblings], not this table). *)
+Definition comparison_intrinsic_name (types : list (string * jvalue)) (fname : string) : option string :=
+  let base := strip_trailing_digits fname in
+  let canonical :=
+    if string_dec base "req_dec_T" then Some "req" else
+    if string_dec base "rlt_dec" then Some "rlt" else
+    if string_dec base "rle_dec" then Some "rle" else None in
+  match canonical, lookup_decl_type types fname with
+  | Some name, Some t => if jtype_is_binop "r" "sumbool" t then Some name else None
+  | _, _ => None
+  end.
+
 Definition resolve_intrinsic_name (types : list (string * jvalue)) (fname : string) : string :=
+  let fname := match comparison_intrinsic_name types fname with
+               | Some canonical => canonical | None => fname end in
   let base := strip_trailing_digits fname in
   let try (expect_base : string) (check : jvalue -> bool) : option string :=
     if string_dec base expect_base then
@@ -2055,6 +2068,11 @@ with real_app_of_json (self : option var) (siblings : list var) (types : list (s
       else if string_dec fname "rlt_dec" then
         match real_expr_of_json self siblings types fuel' a, real_expr_of_json self siblings types fuel' b with
         | Some a', Some b' => Some (RApp2 "rlt" a' b')
+        | _, _ => None
+        end
+      else if string_dec (resolve_intrinsic_name types fname) "rle" then
+        match real_expr_of_json self siblings types fuel' a, real_expr_of_json self siblings types fuel' b with
+        | Some a', Some b' => Some (RApp2 "rle" a' b')
         | _, _ => None
         end
       else if is_real_nat_power_name types fname then
@@ -2557,7 +2575,7 @@ Definition intrinsic_base_names : list string :=
    "rmax"; "rmin"; "exp"; "ln"; "rpower"; "fst"; "snd"; "iZR"; "q2R";
    "sin"; "cos"; "tan"; "asin"; "acos"; "atan"; "sinh"; "cosh"; "tanh";
    "qplus"; "qminus"; "qmult"; "qdiv"; "qopp"; "qinv";
-   "qle_bool"; "qlt_bool"; "qeq_bool"].
+   "qle_bool"; "qlt_bool"; "qeq_bool"; "req"; "rlt"; "rle"].
 
 Definition in_names (n : string) (ns : list string) : bool :=
   List.existsb (fun s => if string_dec n s then true else false) ns.
